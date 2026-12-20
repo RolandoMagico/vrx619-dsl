@@ -1306,6 +1306,14 @@ static int dp_platform_data_reset(
 	if (p_if_data->use_cnt)
 		{pr_info("DSL_DP(%s) - in use (use_cnt=%d)\n", __func__, p_if_data->use_cnt);}
 
+	/* unregister the operation handler, the PMI driver would call into the
+	   unloaded module otherwise */
+	if (p_if_data->pcie_register_cb_v1.f_register_cb_dp_operation)
+	{
+		(void)p_if_data->pcie_register_cb_v1.f_register_cb_dp_operation(NULL);
+		p_if_data->pcie_register_cb_v1.f_register_cb_dp_operation = NULL;
+	}
+
 	p_if_data->ctrl_flags &= ~(DSL_DP_PCIE_IF_DATA_CNTRL__VALID);
 
 	return 0;
