@@ -44,6 +44,7 @@
 #include "drv_dsl_vrx618_dp_config.h"
 #include "drv_dsl_vrx618_dp_osmap.h"
 #include "drv_dsl_vrx618_dp_if.h"
+#include "drv_dsl_vrx618_dp_linux.h"
 #include "drv_dsl_vrx618_dp_linux_sysfs.h"
 #include "drv_dsl_vrx618_dp.h"
 #include "drv_dsl_vrx618_dp_aca_fw.h"
@@ -99,15 +100,6 @@ MODULE_PARM (startup_state, "i");
 module_param(startup_state, uint, 0);
 #endif
 MODULE_PARM_DESC (startup_state, "startup state");
-
-/* UMT handling - period of UMT trigger */
-static unsigned int umt_period = 0;
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(2,6,0))
-MODULE_PARM (umt_period, "i");
-#else
-module_param(umt_period, uint, 0);
-#endif
-MODULE_PARM_DESC (umt_period, "UMT period, default=200, emulation=200*1000");
 
 /* TC Mode - selects the TC mode while driver init */
 static int tc_mode = -1;
@@ -165,7 +157,7 @@ static struct cdev *p_dp_cdevs[DRV_DSL_DP_MAX_DEVS];
 /* Driver callbacks (LINUX) */
 static struct file_operations dp_fops =
 {
-	owner: THIS_MODULE
+	.owner = THIS_MODULE
 };
 
 
@@ -196,7 +188,7 @@ static int dp_init__dev_basic(void)
 		return result;
 	}
 
-	p_dp_class = class_create(THIS_MODULE, "dsl_dp");
+	p_dp_class = class_create("dsl_dp");
 	if (IS_ERR(p_dp_class))
 	{
 		pr_err("DSL_DP(%s): init - can't create class (dsl_dp)\n", __func__);
@@ -693,7 +685,7 @@ static unsigned int dp_dp2pcie_fcs_mode(
 static enum dsl_dp_fcs_mode_e dp_pcie2dp_fcs_mode(
 	unsigned int pcie_fcs_mode)
 {
-	enum dsl_dp_tc_mode_e e_dp_fcs_mode = e_tc_mode_none;
+	enum dsl_dp_fcs_mode_e e_dp_fcs_mode = e_fcs_off;
 
 	switch (pcie_fcs_mode)
 	{
@@ -1170,6 +1162,7 @@ static int dp_platform_data_get_v3(
 	p_if_data->pci_vendor_id = p_pl_data->pci_vendor_id;
 	p_if_data->pci_device_id = p_pl_data->pci_device_id;
 	p_if_data->phy_mem_size__byte = p_pl_data->phy_mem_size__byte;
+	p_if_data->p_dma_dev = &p_pl_data->pci_dev->dev;
 	DSL_DP_PCIE_PHY_ADDR_P_SET(p_if_data, p_pl_data->p_phy_addr);
 	DSL_DP_PCIE_VIRT_ADDR_P_SET(p_if_data, p_pl_data->p_virt_addr);
 
@@ -1359,27 +1352,22 @@ static int dp_probe(
 	return retval;
 }
 
-static int dp_remove(
+static void dp_remove(
 	struct platform_device *p_pl_dev)
 {
-	int retval = 0, tmp;
 	unsigned int pcie_if_num = DSL_DP_DEF_PCI_IF;
 
 	if (p_pl_dev == NULL)
 	{
 		pr_err("DSL_DP(%s) - missing device data\n", __func__);
-		return -1;
+		return;
 	}
 
-	if ((tmp = drv_dsl_dp_cfg_shutdown_all_devs()) != 0)
+	if (drv_dsl_dp_cfg_shutdown_all_devs() != 0)
 		{pr_err("DSL_DP(%s) - datapath shutdown devs failed\n", __func__);}
-	retval = retval ? retval : tmp;
 
-	if ((tmp = dp_platform_data_reset(pcie_if_num)) != 0)
+	if (dp_platform_data_reset(pcie_if_num) != 0)
 		{pr_err("DSL_DP(%s) - PCIe IF reset failed\n", __func__);}
-	retval = retval ? retval : tmp;
-
-	return retval;
 }
 
 
@@ -1402,8 +1390,6 @@ static void dp_glb_drv_cfg_setup(void)
 	if (setup_cntrl != 0)
 		{DSL_DP_GLOBAL_CFG_SETUP_CNTRL =
 			(unsigned long)(setup_cntrl & DSL_DP_SETUP_CNTRL_ALL);}
-	if (umt_period != 0)
-		{DSL_DP_GLOBAL_CFG_UMT_PERIOD = (unsigned long)umt_period;}
 	if (fw_if_addr != 0)
 		{DSL_DP_GLOBAL_CFG_ACA_FW_IF_LOC = fw_if_addr;}
 	if ((start_mask & ACA_DIR_MASK_ALL_EN) != 0)
@@ -1526,7 +1512,6 @@ module_exit (drv_dsl_dp_exit);
 
 MODULE_AUTHOR("www.intel.com");
 MODULE_DESCRIPTION("Intel(R) VRX618 DP Driver");
-MODULE_SUPPORTED_DEVICE("VRX618 PCIe ACA Interface");
 MODULE_LICENSE("Dual BSD/GPL");
 
 

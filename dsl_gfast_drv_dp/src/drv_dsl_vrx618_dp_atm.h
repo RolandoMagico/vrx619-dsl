@@ -26,8 +26,6 @@ extern "C"
 #include <linux/netdevice.h>
 #include <linux/atmdev.h>
 
-#include <net/datapath_api.h>
-
 #include "drv_dsl_vrx618_dp_sys_info.h"
 #include "drv_dsl_vrx618_dp_config.h"
 
@@ -166,7 +164,7 @@ struct dsl_dp_atm_pvc_s {
 	/** net device associated with ATM VCC */
 	struct net_device *p_net_dev;
 	/** time when last user cell arrived */
-	struct timespec access_time;
+	struct timespec64 access_time;
 
 	int prio_queue_map[DSL_DP_ATM_PRIO_Q_NUM];
 	unsigned int prio_tx_packets[DSL_DP_ATM_PRIO_Q_NUM];
@@ -184,7 +182,7 @@ struct dsl_dp_atm_pvc_s {
 #if 0
 	struct atm_vcc *vcc; /* opened VCC */
 	struct net_device *dev; /* net device associated with atm VCC */
-	struct timespec access_time; /* time when last user cell arrived */
+	struct timespec64 access_time; /* time when last user cell arrived */
 	int prio_queue_map[ATM_PRIO_Q_NUM];
 	unsigned int prio_tx_packets[ATM_PRIO_Q_NUM];
 	struct atm_stats stats;
@@ -268,6 +266,7 @@ extern int dsl_dp_cfg_startup__atm_write(
 extern int dsl_dp_cfg_shutdown__atm_write(
 	struct dsl_dp_plat_ctx_s *p_plat_ctx);
 
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 /* ATM receive function (DP lib callback) */
 extern int dsl_dp_dplib_callback__atm_rx_fn(
 	struct net_device *p_rx_net_dev,
@@ -283,7 +282,7 @@ extern int dsl_dp_dplib_callback__atm_netif_subifid_fn(
 	unsigned char dst_mac[DSL_DP_MAX_ETH_ALEN],
 	dp_subif_t *p_dp_subif,
 	uint32_t flags);
-
+#endif
 
 /* DP Cfg Line state - showtime enter (ATM) */
 extern int dsl_dp_line_cfg_showtime_enter__atm(

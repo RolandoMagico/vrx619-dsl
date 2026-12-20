@@ -28,7 +28,6 @@
 /** \defgroup DRV_DP_SYSFS_GLB VRX618 DP SysFs - Global
    This chapter describes the common settings and information of the sysfs
    - glb_setup_ctrl
-   - glb_umt_period
    - glb_start_mask
    - glb_fw_if_addr
    - glb_osccfg_op
@@ -62,7 +61,7 @@
 #	include <generated/utsrelease.h>
 #endif
 #include <linux/init.h>
-#include <asm/uaccess.h>
+#include <linux/uaccess.h>
 #include <linux/device.h>
 #include <linux/capability.h>
 
@@ -71,6 +70,7 @@
 #include "drv_dsl_vrx618_dp_osmap.h"
 #include "drv_dsl_vrx618_dp_linux_sysfs.h"
 #include "drv_dsl_vrx618_dp.h"
+#include "drv_dsl_vrx618_dp_swp.h"
 #include "drv_dsl_vrx618_dp_fw_cfg.h"
 
 
@@ -372,35 +372,6 @@ static ssize_t glb_setup_ctrl_store(
 	if (dpos_sscanf(buf, "0x%lx", &setup_ctrl) == 1)
 	{
 		DSL_DP_GLOBAL_CFG_SETUP_CNTRL = setup_ctrl;
-		ret = size;
-	}
-
-	return ret;
-}
-
-static ssize_t glb_umt_period_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	dpos_snprintf(buf, DPOS_PSZ, "%d\n",
-		(unsigned int)DSL_DP_GLOBAL_CFG_UMT_PERIOD);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t glb_umt_period_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned long umt_period = DSL_DP_GLOBAL_CFG_UMT_PERIOD;
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "%li", (long *)&umt_period) == 1)
-	{
-		DSL_DP_GLOBAL_CFG_UMT_PERIOD = umt_period;
 		ret = size;
 	}
 
@@ -744,13 +715,6 @@ static ssize_t glb_atm_vcc_action_store(
    - rd/wr */
 static DEVICE_ATTR(glb_setup_ctrl,  S_IRUGO | S_IWUSR, glb_setup_ctrl_show, glb_setup_ctrl_store);
 
-/** sysfs:glb_umt_period - Set the used UMT period
-   (see insmod arg: umt_period)
-\remarks
-   - rd/wr
-   - default value is 200
-   - for emulation setup use 200 * 1000 */
-static DEVICE_ATTR(glb_umt_period,  S_IRUGO | S_IWUSR, glb_umt_period_show, glb_umt_period_store);
 
 /** sysfs:glb_start_mask -  */
 static DEVICE_ATTR(glb_start_mask,  S_IRUGO | S_IWUSR, glb_start_mask_show, glb_start_mask_store);
@@ -822,7 +786,6 @@ static DEVICE_ATTR(glb_atm_mpoa_pt,  S_IRUGO | S_IWUSR, glb_atm_mpoa_pt_show, gl
 
 static struct device_attribute *device_attrs_glb_cntrl[] = {
 	&dev_attr_glb_setup_ctrl,
-	&dev_attr_glb_umt_period,
 	&dev_attr_glb_start_mask,
 	&dev_attr_glb_fw_if_addr,
 	&dev_attr_glb_osccfg_op,
@@ -842,6 +805,8 @@ static ssize_t dev_statistic_info_show(
 	struct device *dev, struct device_attribute *attr, char *buf)
 {
 	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
+	struct dsl_dp_plat_ctx_s *p_plat_ctx;
+	ssize_t len;
 
 	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
 
@@ -851,9 +816,15 @@ static ssize_t dev_statistic_info_show(
 		return dpos_strlen(buf) + 1;
 	}
 
-	dpos_snprintf(buf, DPOS_PSZ, "VRX618_DP - statistic_info_show\n");
+	p_plat_ctx = DSL_DP_GLB_DEV_CTX_GET(dev_num);
+	DSL_DP_CTX_LOCK_GET(p_plat_ctx);
+	if (p_plat_ctx->p_swp)
+		{len = dsl_dp_swp_show(p_plat_ctx->p_swp, buf, PAGE_SIZE);}
+	else
+		{len = scnprintf(buf, PAGE_SIZE, "not started\n");}
+	DSL_DP_CTX_LOCK_RELEASE(p_plat_ctx);
 
-	return dpos_strlen(buf) + 1;
+	return len;
 }
 
 
@@ -1127,8 +1098,6 @@ static ssize_t dev_sys_dyn_cfg_show(
 	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
 	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
 	struct dsl_dp_subif_s *p_subif = NULL;
-	struct dsl_dp_plat_umt_s *p_umt = NULL;
-	struct dsl_dp_plat_dma_s *p_dma = NULL;
 	struct dsl_dp_hif_soc_setup_dyn_s *p_dyn = NULL;
 
 	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
@@ -1139,13 +1108,10 @@ static ssize_t dev_sys_dyn_cfg_show(
 		return dpos_strlen(buf) + 1;
 	}
 	p_subif = &p_plat_ctx->sub_if;
-	p_umt = &p_plat_ctx->umt_ctx[DSL_DP_EP_ID_GET(p_plat_ctx)];
-	p_dma = &p_plat_ctx->dma_ctx[DSL_DP_EP_ID_GET(p_plat_ctx)];
 
 	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
-		"Dev[%02d] - System Config (ep_id=%d): port_id=%d, owner=%s\n",
-		dev_num, DSL_DP_EP_ID_GET(p_plat_ctx), p_plat_ctx->port_id,
-		(p_plat_ctx->owner) ? p_plat_ctx->owner->name : "");
+		"Dev[%02d] - System Config (ep_id=%d)\n",
+		dev_num, DSL_DP_EP_ID_GET(p_plat_ctx));
 
 	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
 		"  SubIf: SubIfNum=%d, NetDevName=%s\n",
@@ -1153,17 +1119,7 @@ static ssize_t dev_sys_dyn_cfg_show(
 		(p_subif->p_dp_net_dev) ? p_subif->p_dp_net_dev->p_net_dev->name : "not_set");
 
 	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
-		"  UMT: cbm_id=%d, period=%d, p_dst_phy=0x%08lX, p_dst_virt=0x%08lX\n",
-		p_umt->cbm_id, p_umt->period,
-		DSL_DP_ADDR_L_GET(p_umt->u_dst_phy),
-		DSL_DP_ADDR_L_GET(p_umt->u_dst_virt));
-
-	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
-		"  DMA: ds_dnum=%d, dma_chan=0x%08X, dma_cid=%d\n",
-		p_dma->ds_dnum, p_dma->dma_chan, p_dma->chan);
-
-	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
-		"  CBM: soc cfg\n");
+		"  Rings:\n");
 	p_dyn = &p_plat_ctx->hif_soc_cfg[DSL_DP_EP_ID_GET(p_plat_ctx)].txin.setup_dyn;
 	dpos_snprintf(CURR_POS(buf), REMAIN_PSZ(buf),
 		"    txin:  dbase=0x%08X dnum=%d, hd_size_in_dw=%d\n",
@@ -1252,270 +1208,6 @@ static ssize_t dev_pcie_if_data_show(
 	return dpos_strlen(buf) + 1;
 }
 
-/* configure the PMAC
-   /sys/class/dsl_dp/dsl_dp_0/dev_cfg_pmac_egress (see: struct egress_pmac)
-   - flags=0x00000086,
-   - cfg=[0x00004000 0x04000000]
-
-   [flags]: 0x00000086
-       0x0001: EG_PMAC_F_L2HDR_RM
-     * 0x0002: EG_PMAC_F_FCS
-     * 0x0004: EG_PMAC_F_PMAC
-       0x0008: EG_PMAC_F_RXID
-       0x0010: EG_PMAC_F_RESDW1
-       0x0020: EG_PMAC_F_RES1DW0
-       0x0040: EG_PMAC_F_RES2DW0
-     * 0x0080: EG_PMAC_F_TCENA (commented out)
-       0x0100: EG_PMAC_F_DECFLG
-       0x0200: EG_PMAC_F_ENCFLG
-       0x0400: EG_PMAC_F_MPE1FLG
-       0x0800: EG_PMAC_F_MPE2FLG
-
-   [cfg 0]: 0x00004000                          flags=0x00000086
-      0xFF000000:  rx_dma_chan: 8;         -->  flag: 0x008 EG_PMAC_F_RXID
-      0x00800000:  rm_l2hdr: 1;            -->  flag: 0x001 EG_PMAC_F_L2HDR_RM
-      0x007F8000:  num_l2hdr_bytes_rm: 8;  -->  flag: 0x001 EG_PMAC_F_L2HDR_RM
-      0x00004000:  fcs: 1;                 --> *flag: 0x002 EG_PMAC_F_FCS
-      0x00002000:  pmac: 1;                --> *flag: 0x004 EG_PMAC_F_PMAC
-      0x00001FE0:  dst_port: 8;            -->  flag:
-      0x0000001E:  res_dw1: 4;             -->  flag: 0x010 EG_PMAC_F_RESDW1
-      0x00000001:  padding by compiler ???
-   [cfg 1]: 0x04000000
-      0xE0000000:  res1_dw0: 3;            -->  flag: 0x020 EG_PMAC_F_RES1DW0
-      0x18000000:  res2_dw0: 2;            -->  flag: 0x040 EG_PMAC_F_RES2DW0
-      0x04000000:  tc_enable: 1;           --> *flag: 0x080 EG_PMAC_F_TCENA (commented out)
-      0x03FC0000:  traffic_class: 8;       -->  flag:
-      0x0003FC00:  flow_id: 8;             -->  flag:
-      0x00000200:  dec_flag: 1;            -->  flag: 0x100 EG_PMAC_F_DECFLG
-      0x00000100:  enc_flag: 1;            -->  flag: 0x200 EG_PMAC_F_ENCFLG
-      0x00000080:  mpe1_flag: 1;           -->  flag: 0x400 EG_PMAC_F_MPE1FLG
-      0x00000040:  mpe2_flag: 1;           -->  flag: 0x800 EG_PMAC_F_MPE2FLG
-      0x0000003E:  res_eg: 5;              -->  flag:
-      0x00000001:  padding by compiler ???
-*/
-static ssize_t dev_cfg_pmac_egress_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int *p_cfg = NULL;
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = DSL_DP_GLB_DEV_CTX_GET(dev_num)))
-	{
-		dpos_snprintf(buf, DPOS_PSZ, "Dev cfg pmac egress - missing plat_ctx[%d]\n", dev_num);
-		return dpos_strlen(buf) + 1;
-	}
-
-	p_cfg = (unsigned int *)&p_plat_ctx->pmac_cfg.eg_pmac;
-	dpos_snprintf(buf, DPOS_PSZ, "PMAC egress:\n"
-		"  flags=0x%08X, cfg=[0x%08x 0x%08X]\n",
-		p_plat_ctx->pmac_cfg.eg_pmac_flags, p_cfg[0], p_cfg[1]);
-
-	return dpos_strlen(buf) + 1;
-}
-
-/*
-echo flags=0x00000086, cfg=[0x00004000 0x04000000] > /sys/class/dsl_dp/dsl_dp_0/dev_cfg_pmac_egress
-*/
-static ssize_t dev_cfg_pmac_egress_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	int glb = 0;
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int egress_cfg[3] = {0, 0, 0};
-	ssize_t ret = -EINVAL;
-	unsigned int *p_cfg = NULL;
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_dp_pmac_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = DSL_DP_GLB_DEV_CTX_GET(dev_num)))
-	{
-		pr_err("Dev cfg pmac egress store - missing plat_ctx[%u]\n", dev_num);
-		return ret;
-	}
-
-	if (dpos_sscanf(buf, "glb=%d, flags=0x%08x, cfg=[0x%08x 0x%08x]",
-		&glb, &egress_cfg[0], &egress_cfg[1], &egress_cfg[2]) != 4)
-	{
-		pr_err("Dev cfg pmac egress store - invalid args\n");
-		pr_err("Usage: glb=<0/1>, flags=0x..., cfg=[0x... 0x...]\n");
-		return ret;
-	}
-
-	if ((DSL_DP_CFG_STATE_GET(p_plat_ctx) >= e_cfg_state_dynamic) && (glb == 0))
-	{
-		pr_err("Dev cfg pmac egress store - invalid dev[%02u] state=%d (%s), cfg already set\n",
-			dev_num, DSL_DP_CFG_STATE_GET(p_plat_ctx),
-			p_cfg_state_names[DSL_DP_CFG_STATE_GET(p_plat_ctx)]);
-		return ret;
-	}
-
-	if (glb)
-		{p_dp_pmac_cfg = &g_dp_glb_pmac_cfg;}
-	else
-		{p_dp_pmac_cfg = &p_plat_ctx->pmac_cfg;}
-
-	p_cfg = (unsigned int *)&p_dp_pmac_cfg->eg_pmac;
-	p_dp_pmac_cfg->eg_pmac_flags = egress_cfg[0];
-	p_cfg[0] = egress_cfg[1];
-	p_cfg[1] = egress_cfg[2];
-
-	g_dp_pmac_cfg_eg = glb;
-	ret = size;
-
-	return ret;
-}
-
-static ssize_t dev_cfg_pmac_igress_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int *p_cfg = NULL;
-	unsigned char *p_hdr = NULL;
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = DSL_DP_GLB_DEV_CTX_GET(dev_num)))
-	{
-		dpos_snprintf(buf, DPOS_PSZ, "Dev cfg pmac igress - missing plat_ctx[%d]\n", dev_num);
-		return dpos_strlen(buf) + 1;
-	}
-
-	p_cfg = (unsigned int *)&p_plat_ctx->pmac_cfg.ig_pmac;
-	p_hdr = (unsigned char *)&p_plat_ctx->pmac_cfg.ig_pmac.def_pmac_hdr[0];
-	dpos_snprintf(buf, DPOS_PSZ, "PMAC igress:\n"
-		"  flags=0x%08X, cfg=[0x%08X], pmac_hdr=[%02X %02X %02X %02X %02X %02X %02X %02X]\n",
-		p_plat_ctx->pmac_cfg.ig_pmac_flags, p_cfg[0],
-		(unsigned int)p_hdr[0], (unsigned int)p_hdr[1], (unsigned int)p_hdr[2],
-		(unsigned int)p_hdr[3], (unsigned int)p_hdr[4], (unsigned int)p_hdr[5],
-		(unsigned int)p_hdr[6], (unsigned int)p_hdr[7]);
-
-	return dpos_strlen(buf) + 1;
-}
-
-/*
-   echo flags=0x0000FFCB, cfg=[0x07808000], pmac_hdr=[00 00 70 00 80 00 FF FF] > /sys/class/dsl_dp/dsl_dp_0/dev_cfg_pmac_igress
-*/
-static ssize_t dev_cfg_pmac_igress_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	int glb = 0, i;
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	ssize_t ret = -EINVAL;
-	unsigned int igress_cfg[2] = {0, 0};
-	unsigned int pmac_hdr[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-	unsigned int *p_cfg = NULL;
-	unsigned char *p_hdr = NULL;
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_dp_pmac_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = DSL_DP_GLB_DEV_CTX_GET(dev_num)))
-	{
-		pr_err("Dev cfg pmac igress store - missing plat_ctx[%u]\n", dev_num);
-		return ret;
-	}
-
-	if (dpos_sscanf(buf, "glb=%d, flags=0x%08x, cfg=[0x%08x], pmac_hdr=[%02x %02x %02x %02x %02x %02x %02x %02x]",
-		&glb, &igress_cfg[0], &igress_cfg[1],
-		&pmac_hdr[0], &pmac_hdr[1], &pmac_hdr[2], &pmac_hdr[3],
-		&pmac_hdr[4], &pmac_hdr[5], &pmac_hdr[6], &pmac_hdr[7]) != 11)
-	{
-		pr_err("Dev cfg pmac igress store - invalid args\n");
-		pr_err("Usage: glb=<0/1>, flags=<0x...>, cfg=[0x...], , pmac_hdr=[...]\n");
-		return ret;
-	}
-
-	if ((DSL_DP_CFG_STATE_GET(p_plat_ctx) >= e_cfg_state_dynamic) && (glb == 0))
-	{
-		pr_err("Dev cfg pmac igress store - invalid dev[%02u] state=%d (%s), cfg already set\n",
-			dev_num, DSL_DP_CFG_STATE_GET(p_plat_ctx),
-			p_cfg_state_names[DSL_DP_CFG_STATE_GET(p_plat_ctx)]);
-		return ret;
-	}
-
-	if (glb)
-		{p_dp_pmac_cfg = &g_dp_glb_pmac_cfg;}
-	else
-		{p_dp_pmac_cfg = &p_plat_ctx->pmac_cfg;}
-
-	p_cfg = (unsigned int *)&p_dp_pmac_cfg->ig_pmac;
-	p_hdr = (unsigned char *)&p_dp_pmac_cfg->ig_pmac.def_pmac_hdr[0];
-
-	p_dp_pmac_cfg->ig_pmac_flags = igress_cfg[0];
-	p_cfg[0] = igress_cfg[1];
-	for (i = 0; i < 8; i++)
-		{p_hdr[i] = (unsigned char)(pmac_hdr[i] & 0xFF);}
-
-	g_dp_pmac_cfg_ig = glb;
-	ret = size;
-
-	return ret;
-}
-
-static ssize_t dev_cfg_pmac_igress_use_glb_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	dpos_snprintf(buf, DPOS_PSZ, "%d \n", g_dp_pmac_cfg_ig);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_cfg_pmac_igress_use_glb_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	int glb = 0;
-	ssize_t ret = -EINVAL;
-
-	if (dpos_sscanf(buf, "%d", &glb) == 1)
-	{
-		g_dp_pmac_cfg_ig = glb;
-		ret = size;
-	}
-
-	return ret;
-}
-
-
-static ssize_t dev_cfg_pmac_egress_use_glb_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	dpos_snprintf(buf, DPOS_PSZ, "%d \n", g_dp_pmac_cfg_eg);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_cfg_pmac_egress_use_glb_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	int glb = 0;
-	ssize_t ret = -EINVAL;
-
-	if (dpos_sscanf(buf, "%d", &glb) == 1)
-	{
-		g_dp_pmac_cfg_eg = glb;
-		ret = size;
-	}
-
-	return ret;
-}
-
-/** @endcond */
-
-
-/** \ingroup DRV_DP_SYSFS_GLB @{ */
-
-
 /** sysfs:dev_statistic_info - Shows the statistic information.
    Currently not supported.
 \remarks
@@ -1552,26 +1244,6 @@ static DEVICE_ATTR(dev_sys_dyn_cfg,  S_IRUGO, dev_sys_dyn_cfg_show, NULL);
 static DEVICE_ATTR(dev_pcie_if_data,  S_IRUGO, dev_pcie_if_data_show, NULL);
 
 
-/** sysfs:dev_cfg_pmac_egress - SET the PMAC cfg egress (not recommended).
-   This interface access the PMAC settings in a direct way - not recommended,
-   instead use the corresponding "dev_pmac_ig_*" entries.
-\remarks
-   - rd/wr */
-static DEVICE_ATTR(dev_cfg_pmac_egress,  S_IRUGO | S_IWUSR, dev_cfg_pmac_egress_show, dev_cfg_pmac_egress_store);
-/** sysfs:dev_cfg_pmac_egress - SET the PMAC cfg igress (not recommended).
-   This interface access the PMAC settings in a direct way - not recommended,
-   instead use the corresponding "dev_pmac_ig_*" entries.
-\remarks
-   - rd/wr */
-static DEVICE_ATTR(dev_cfg_pmac_igress,  S_IRUGO | S_IWUSR, dev_cfg_pmac_igress_show, dev_cfg_pmac_igress_store);
-
-/** sysfs:dev_cfg_pmac_igress_use_glb - select the PMAC config to use
-*/
-static DEVICE_ATTR(dev_cfg_pmac_igress_use_glb,  S_IRUGO | S_IWUSR, dev_cfg_pmac_igress_use_glb_show, dev_cfg_pmac_igress_use_glb_store);
-
-/** sysfs:dev_cfg_pmac_egress_use_glb - select the PMAC config to use
-*/
-static DEVICE_ATTR(dev_cfg_pmac_egress_use_glb,  S_IRUGO | S_IWUSR, dev_cfg_pmac_egress_use_glb_show, dev_cfg_pmac_egress_use_glb_store);
 
 
 /**@}*/
@@ -1583,1095 +1255,10 @@ static struct device_attribute *device_attrs_dev_stat[] = {
 	&dev_attr_dev_aca_hif,
 	&dev_attr_dev_sys_dyn_cfg,
 	&dev_attr_dev_pcie_if_data,
-	&dev_attr_dev_cfg_pmac_egress,
-	&dev_attr_dev_cfg_pmac_igress,
-	&dev_attr_dev_cfg_pmac_egress_use_glb,
-	&dev_attr_dev_cfg_pmac_igress_use_glb,
 	NULL
 };
 
 
-/*
-   0x00800000:  rm_l2hdr: 1;            -->  flag: 0x001 EG_PMAC_F_L2HDR_RM
-   0x007F8000:  num_l2hdr_bytes_rm: 8;  -->  flag: 0x001 EG_PMAC_F_L2HDR_RM
-*/
-static ssize_t dev_pmac_eg_l2hdr_rm_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg L2HDR_RM")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - L2HDR_RM: ctrl=%d cfg=%d %d\n"
-		"(Usage: ctrl=<0/1>, cfg=<L2HDR_RM enable> <num of bytes to remove>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_L2HDR_RM) ? 1 : 0,
-		p_cfg->eg_pmac.rm_l2hdr, p_cfg->eg_pmac.num_l2hdr_bytes_rm);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_l2hdr_rm_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u %u", &crtl, &val_cfg[0], &val_cfg[1]) == 3)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_L2HDR_RM, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00004000:  fcs: 1;                 --> *flag: 0x002 EG_PMAC_F_FCS
-*/
-static ssize_t dev_pmac_eg_fcs_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg FCS")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - FCS: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_FCS enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_FCS) ? 1 : 0,
-		p_cfg->eg_pmac.fcs);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_fcs_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_FCS, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00002000:  pmac: 1;                --> *flag: 0x004 EG_PMAC_F_PMAC
-*/
-static ssize_t dev_pmac_eg_pmac_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg PMAC")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_PMAC enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_PMAC) ? 1 : 0,
-		p_cfg->eg_pmac.pmac);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_pmac_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_PMAC, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0xFF000000:  rx_dma_chan: 8;         -->  flag: 0x008 EG_PMAC_F_RXID
-*/
-static ssize_t dev_pmac_eg_rxid_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg RXID")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<rx_dma_chan>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_RXID) ? 1 : 0,
-		p_cfg->eg_pmac.rx_dma_chan);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_rxid_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%i", &crtl, (int *)&val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_RXID, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x0000001E:  res_dw1: 4;             -->  flag: 0x010 EG_PMAC_F_RESDW1
-*/
-static ssize_t dev_pmac_eg_resdw1_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg RESDW1")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_RESDW1 enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_RESDW1) ? 1 : 0,
-		p_cfg->eg_pmac.res_dw1);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_resdw1_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%i", &crtl, (int *)&val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_RESDW1, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0xE0000000:  res1_dw0: 3;            -->  flag: 0x020 EG_PMAC_F_RES1DW0
-*/
-static ssize_t dev_pmac_eg_res1dw0_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg RES1DW0")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_RES1DW0 enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_RES1DW0) ? 1 : 0,
-		p_cfg->eg_pmac.res1_dw0);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_res1dw0_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%i", &crtl, (int *)&val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_RES1DW0, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x18000000:  res2_dw0: 2;            -->  flag: 0x040 EG_PMAC_F_RES2DW0
-*/
-static ssize_t dev_pmac_eg_res2dw0_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg RES2DW0")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_RES2DW0 enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_RES2DW0) ? 1 : 0,
-		p_cfg->eg_pmac.res2_dw0);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_res2dw0_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%i", &crtl, (int *)&val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_RES2DW0, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x04000000:  tc_enable: 1;           --> *flag: 0x080 EG_PMAC_F_TCENA (commented out)
-*/
-static ssize_t dev_pmac_eg_tcena_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg TCENA")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_TCENA enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_TCENA) ? 1 : 0,
-		p_cfg->eg_pmac.tc_enable);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_tcena_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_TCENA, crtl, &val_cfg[0]) == 0)
-		{
-			ret = size;
-		}
-	}
-
-	return ret;
-}
-
-/*
-   0x00000200:  dec_flag: 1;            -->  flag: 0x100 EG_PMAC_F_DECFLG
-*/
-static ssize_t dev_pmac_eg_decrypt_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg DECFLG")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_DECFLG enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_DECFLG) ? 1 : 0,
-		p_cfg->eg_pmac.dec_flag);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_decrypt_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_DECFLG, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00000100:  enc_flag: 1;            -->  flag: 0x200 EG_PMAC_F_ENCFLG
-*/
-static ssize_t dev_pmac_eg_encrypt_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg ENCFLG")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_ENCFLG enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_ENCFLG) ? 1 : 0,
-		p_cfg->eg_pmac.enc_flag);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_encrypt_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_ENCFLG, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00000080:  mpe1_flag: 1;           -->  flag: 0x400 EG_PMAC_F_MPE1FLG
-*/
-static ssize_t dev_pmac_eg_mpe1_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg MPE1FLG")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_MPE1FLG enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_MPE2FLG) ? 1 : 0,
-		p_cfg->eg_pmac.mpe1_flag);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_mpe1_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_MPE1FLG, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00000040:  mpe2_flag: 1;           -->  flag: 0x800 EG_PMAC_F_MPE2FLG
-*/
-static ssize_t dev_pmac_eg_mpe2_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacEg MPE2FLG")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC EG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<EG_PMAC_F_MPE2FLG enable>\n",
-		(p_cfg->eg_pmac_flags & EG_PMAC_F_MPE2FLG) ? 1 : 0,
-		p_cfg->eg_pmac.mpe2_flag);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_eg_mpe2_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 1, EG_PMAC_F_MPE2FLG, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   /sys/class/dsl_dp/dsl_dp_0/dev_cfg_pmac_igress
-   - flags=0x0000FFCB,
-   - cfg=[0x07808000], pmac_hdr=[00 00 70 00 80 00 FF FF]
-
-   [flags]: 0x0000FFCB
-     * 0x0001: IG_PMAC_F_ERR_DISC
-     * 0x0002: IG_PMAC_F_PRESENT
-       0x0004: IG_PMAC_F_SUBIF
-     * 0x0008: IG_PMAC_F_SPID
-       0x0010: IG_PMAC_F_CLASSENA
-       0x0020: IG_PMAC_F_CLASS
-       0x0040: IG_PMAC_F_PMAPENA
-       0x0080: IG_PMAC_F_PMAP
-       0x0100: IG_PMAC_F_PMACHDR1
-       ...
-       0x8000: IG_PMAC_F_PMACHDR8
-
-   [cfg 0]: 0x07808000                          flags=0x0000FFCB
-      0xFF000000:  tx_dma_chan: 8;         -->  flag:
-      0x00800000:  err_disc: 1;            --> *flag: 0x001 IG_PMAC_F_ERR_DISC
-      0x00400000:  pmac: 1;                --> *flag: 0x002 IG_PMAC_F_PRESENT
-      0x00200000:  def_pmac: 1;            -->  flag:
-      0x00100000:  def_pmac_pmap: 1;       -->  flag: 0x080 IG_PMAC_F_PMAP
-      0x00080000:  def_pmac_en_pmap: 1;    -->  flag: 0x040 IG_PMAC_F_PMAPENA
-      0x00040000:  def_pmac_tc: 1;         -->  flag: 0x020 IG_PMAC_F_CLASS
-      0x00020000:  def_pmac_en_tc: 1;      -->  flag: 0x010 IG_PMAC_F_CLASSENA
-      0x00010000:  def_pmac_subifid: 1;    -->  flag: 0x004 IG_PMAC_F_SUBIF
-      0x00008000:  def_pmac_src_port: 1;   --> *flag: 0x008 IG_PMAC_F_SPID
-      0x00007FFF:  res_ing: 15;
-
-*/
-
-/*
-   0x00800000:  err_disc: 1;            --> *flag: 0x001 IG_PMAC_F_ERR_DISC
-*/
-static ssize_t dev_pmac_ig_err_disc_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg ERR_DISC")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_ERR_DISC enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_ERR_DISC) ? 1 : 0,
-		p_cfg->ig_pmac.err_disc);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_err_disc_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_ERR_DISC, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00400000:  pmac: 1;                --> *flag: 0x002 IG_PMAC_F_PRESENT
-*/
-static ssize_t dev_pmac_ig_present_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg PRESENT")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_PRESENT enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_PRESENT) ? 1 : 0,
-		p_cfg->ig_pmac.pmac);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_present_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_PRESENT, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00010000:  def_pmac_subifid: 1;    -->  flag: 0x004 IG_PMAC_F_SUBIF
-*/
-static ssize_t dev_pmac_ig_subif_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg SUBIF")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_SUBIF enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_SUBIF) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_subifid);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_subif_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_SUBIF, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00008000:  def_pmac_src_port: 1;   --> *flag: 0x008 IG_PMAC_F_SPID
-*/
-static ssize_t dev_pmac_ig_src_port_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg SPID")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_SPID enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_SPID) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_src_port);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_src_port_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_SPID, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00020000:  def_pmac_en_tc: 1;      -->  flag: 0x010 IG_PMAC_F_CLASSENA
-*/
-static ssize_t dev_pmac_ig_class_ena_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg CLASSENA")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_CLASSENA enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_CLASSENA) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_en_tc);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_class_ena_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_CLASSENA, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00040000:  def_pmac_tc: 1;         -->  flag: 0x020 IG_PMAC_F_CLASS
-*/
-static ssize_t dev_pmac_ig_class_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg CLASS")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_CLASS enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_CLASS) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_tc);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_class_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_CLASS, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00080000:  def_pmac_en_pmap: 1;    -->  flag: 0x040 IG_PMAC_F_PMAPENA
-*/
-static ssize_t dev_pmac_ig_pmap_ena_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg PMAPENA")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_PMAPENA enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_PMAPENA) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_en_pmap);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_pmap_ena_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_PMAPENA, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   0x00100000:  def_pmac_pmap: 1;       -->  flag: 0x080 IG_PMAC_F_PMAP
-*/
-static ssize_t dev_pmac_ig_pmap_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg PMAP")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	dpos_snprintf(buf, DPOS_PSZ,
-		"PMAC IG - PMAC: ctrl=%d cfg=%d\n"
-		"(Usage: ctrl=<0/1>, cfg=<IG_PMAC_F_PMAP enable>\n",
-		(p_cfg->ig_pmac_flags & IG_PMAC_F_PMAP) ? 1 : 0,
-		p_cfg->ig_pmac.def_pmac_pmap);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_pmap_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int crtl, val_cfg[2] = {0, 0};
-	ssize_t ret = -EINVAL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (dpos_sscanf(buf, "ctrl=%u, cfg=%u", &crtl, &val_cfg[0]) == 2)
-	{
-		if (drv_dsl_dp_pmac_cfg_set(
-				dev_num, 0, IG_PMAC_F_PMAP, crtl, &val_cfg[0]) == 0)
-			{ret = size;}
-	}
-
-	return ret;
-}
-
-/*
-   IG_PMAC_F_PMACHDR1 .. IG_PMAC_F_PMACHDR8
-*/
-static ssize_t dev_pmac_ig_pmac_hdr_show(
-	struct device *dev, struct device_attribute *attr, char *buf)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-	unsigned char *p_hdr = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_show(
-			buf, dev_num, "DevPmacIg PMAC_HDR")))
-		{return dpos_strlen(buf) + 1;}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	p_hdr = (unsigned char *)&p_cfg->ig_pmac.def_pmac_hdr[0];
-	dpos_snprintf(buf, DPOS_PSZ, "PMAC igress:\n"
-		"PMAC IG - PMAC: ctrl=0x%02X, pmac_hdr=[%02X %02X %02X %02X %02X %02X %02X %02X]\n"
-		"(Usage: ctrl=0x<mask 0-7>, pmac_hdr=[<byte0> <byte1> ... <byte7>] (in hex)\n",
-		(p_cfg->ig_pmac_flags >> 8) & 0xFF,
-		(unsigned int)p_hdr[0], (unsigned int)p_hdr[1], (unsigned int)p_hdr[2],
-		(unsigned int)p_hdr[3], (unsigned int)p_hdr[4], (unsigned int)p_hdr[5],
-		(unsigned int)p_hdr[6], (unsigned int)p_hdr[7]);
-
-	return dpos_strlen(buf) + 1;
-}
-
-static ssize_t dev_pmac_ig_pmac_hdr_store(
-	struct device *dev, struct device_attribute *attr,
-	const char *buf, size_t size)
-{
-	unsigned int dev_num = (unsigned int)MINOR(dev->devt);
-	unsigned int igress_cfg[2] = {0, 0};
-	unsigned int pmac_hdr[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-	ssize_t ret = -EINVAL;
-	struct dsl_dp_plat_ctx_s *p_plat_ctx = NULL;
-	struct dp_pmac_cfg *p_cfg = NULL;
-	unsigned char *p_hdr = NULL;
-
-	INTEL_SDL_CAPABLE_CHECK(CAP_NET_ADMIN);
-
-	if (!(p_plat_ctx = dev_ctx_check_store(
-			dev_num, "DevPmacIg PMAC_HDR")))
-		{return dpos_strlen(buf) + 1;}
-	if (DSL_DP_CFG_STATE_GET(p_plat_ctx) >= e_cfg_state_dynamic)
-	{
-		pr_err("DevPmacIg PMAC_HDR - invalid dev[%02u] state=%d (%s), cfg already set\n",
-			dev_num, DSL_DP_CFG_STATE_GET(p_plat_ctx),
-			p_cfg_state_names[DSL_DP_CFG_STATE_GET(p_plat_ctx)]);
-		return ret;
-	}
-
-	p_cfg = &p_plat_ctx->pmac_cfg;
-	if (dpos_sscanf(buf, "ctrl=0x%x, pmac_hdr=[%02x %02x %02x %02x %02x %02x %02x %02x]",
-		&igress_cfg[0],
-		&pmac_hdr[0], &pmac_hdr[1], &pmac_hdr[2], &pmac_hdr[3],
-		&pmac_hdr[4], &pmac_hdr[5], &pmac_hdr[6], &pmac_hdr[7]) == 9)
-	{
-		int i;
-
-		p_hdr = (unsigned char *)&p_cfg->ig_pmac.def_pmac_hdr[0];
-		p_cfg->ig_pmac_flags |= ((igress_cfg[0] & 0xFF) << 8);
-		for (i = 0; i < 8; i++)
-			{p_hdr[i] = (unsigned char)(pmac_hdr[i] & 0xFF);}
-
-		ret = size;
-	}
-
-	return ret;
-}
-
-/** @endcond */
-
-static DEVICE_ATTR(dev_pmac_eg_l2hdr_rm, S_IRUGO | S_IWUSR, dev_pmac_eg_l2hdr_rm_show, dev_pmac_eg_l2hdr_rm_store);
-static DEVICE_ATTR(dev_pmac_eg_fcs,      S_IRUGO | S_IWUSR, dev_pmac_eg_fcs_show, dev_pmac_eg_fcs_store);
-static DEVICE_ATTR(dev_pmac_eg_pmac,     S_IRUGO | S_IWUSR, dev_pmac_eg_pmac_show, dev_pmac_eg_pmac_store);
-static DEVICE_ATTR(dev_pmac_eg_rxid,     S_IRUGO | S_IWUSR, dev_pmac_eg_rxid_show, dev_pmac_eg_rxid_store);
-static DEVICE_ATTR(dev_pmac_eg_resdw1,   S_IRUGO | S_IWUSR, dev_pmac_eg_resdw1_show, dev_pmac_eg_resdw1_store);
-static DEVICE_ATTR(dev_pmac_eg_res1dw0,  S_IRUGO | S_IWUSR, dev_pmac_eg_res1dw0_show, dev_pmac_eg_res1dw0_store);
-static DEVICE_ATTR(dev_pmac_eg_res2dw0,  S_IRUGO | S_IWUSR, dev_pmac_eg_res2dw0_show, dev_pmac_eg_res2dw0_store);
-static DEVICE_ATTR(dev_pmac_eg_tcena,    S_IRUGO | S_IWUSR, dev_pmac_eg_tcena_show, dev_pmac_eg_tcena_store);
-static DEVICE_ATTR(dev_pmac_eg_decrypt,  S_IRUGO | S_IWUSR, dev_pmac_eg_decrypt_show, dev_pmac_eg_decrypt_store);
-static DEVICE_ATTR(dev_pmac_eg_encrypt,  S_IRUGO | S_IWUSR, dev_pmac_eg_encrypt_show, dev_pmac_eg_encrypt_store);
-static DEVICE_ATTR(dev_pmac_eg_mpe1,     S_IRUGO | S_IWUSR, dev_pmac_eg_mpe1_show, dev_pmac_eg_mpe1_store);
-static DEVICE_ATTR(dev_pmac_eg_mpe2,     S_IRUGO | S_IWUSR, dev_pmac_eg_mpe2_show, dev_pmac_eg_mpe2_store);
-static DEVICE_ATTR(dev_pmac_ig_err_disc,  S_IRUGO | S_IWUSR, dev_pmac_ig_err_disc_show, dev_pmac_ig_err_disc_store);
-static DEVICE_ATTR(dev_pmac_ig_present,   S_IRUGO | S_IWUSR, dev_pmac_ig_present_show, dev_pmac_ig_present_store);
-static DEVICE_ATTR(dev_pmac_ig_subif,     S_IRUGO | S_IWUSR, dev_pmac_ig_subif_show, dev_pmac_ig_subif_store);
-static DEVICE_ATTR(dev_pmac_ig_src_port,  S_IRUGO | S_IWUSR, dev_pmac_ig_src_port_show, dev_pmac_ig_src_port_store);
-static DEVICE_ATTR(dev_pmac_ig_class_ena, S_IRUGO | S_IWUSR, dev_pmac_ig_class_ena_show, dev_pmac_ig_class_ena_store);
-static DEVICE_ATTR(dev_pmac_ig_class,     S_IRUGO | S_IWUSR, dev_pmac_ig_class_show, dev_pmac_ig_class_store);
-static DEVICE_ATTR(dev_pmac_ig_pmap_ena,  S_IRUGO | S_IWUSR, dev_pmac_ig_pmap_ena_show, dev_pmac_ig_pmap_ena_store);
-static DEVICE_ATTR(dev_pmac_ig_pmap,      S_IRUGO | S_IWUSR, dev_pmac_ig_pmap_show, dev_pmac_ig_pmap_store);
-static DEVICE_ATTR(dev_pmac_ig_pmac_hdr,  S_IRUGO | S_IWUSR, dev_pmac_ig_pmac_hdr_show, dev_pmac_ig_pmac_hdr_store);
-
-/**@}*/
-/** @cond */
-
-static struct device_attribute *device_attrs_pmac_cfg[] = {
-	&dev_attr_dev_pmac_eg_l2hdr_rm,
-	&dev_attr_dev_pmac_eg_fcs,
-	&dev_attr_dev_pmac_eg_pmac,
-	&dev_attr_dev_pmac_eg_rxid,
-	&dev_attr_dev_pmac_eg_resdw1,
-	&dev_attr_dev_pmac_eg_res1dw0,
-	&dev_attr_dev_pmac_eg_res2dw0,
-	&dev_attr_dev_pmac_eg_tcena,
-	&dev_attr_dev_pmac_eg_decrypt,
-	&dev_attr_dev_pmac_eg_encrypt,
-	&dev_attr_dev_pmac_eg_mpe1,
-	&dev_attr_dev_pmac_eg_mpe2,
-	&dev_attr_dev_pmac_ig_err_disc,
-	&dev_attr_dev_pmac_ig_present,
-	&dev_attr_dev_pmac_ig_subif,
-	&dev_attr_dev_pmac_ig_src_port,
-	&dev_attr_dev_pmac_ig_class_ena,
-	&dev_attr_dev_pmac_ig_class,
-	&dev_attr_dev_pmac_ig_pmap_ena,
-	&dev_attr_dev_pmac_ig_pmap,
-	&dev_attr_dev_pmac_ig_pmac_hdr,
-	NULL
-};
 
 static ssize_t dev_op_cfg_state_names_show(
 	struct device *dev, struct device_attribute *attr, char *buf)
@@ -2931,6 +1518,10 @@ static ssize_t dev_op_cfg_state_fcs_store(
 			return ret;
 		}
 		DSL_DP_GLOBAL_CFG_FCS_SWITCH = fcs_tx_mode;
+		/* the FCS is added in software, so this applies at once */
+		DSL_DP_DEV_FCS_MODE_SET(
+			DSL_DP_GLB_DEV_CTX_GET((unsigned int)MINOR(dev->devt)),
+			fcs_tx_mode);
 		ret = size;
 	}
 
@@ -3338,6 +1929,7 @@ static ssize_t dev_op_pmi_msg_send_store(
 	return size;
 }
 
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 static ssize_t dev_op_atm_pvc_info_show(
 	struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -3481,6 +2073,7 @@ static ssize_t dev_op_atm_prio_table_show(
 
 	return dpos_strlen(buf) + 1;
 }
+#endif	/* #if (DRV_DSL_DP_SUPPORT_ATM == 1) */
 
 /** @endcond */
 
@@ -3577,17 +2170,23 @@ static DEVICE_ATTR(dev_op_pmi_msg_send,  S_IWUSR, NULL, dev_op_pmi_msg_send_stor
 /** sysfs:dev_op_act_cnt - Shows the Activation counter from the ACA FW.
 \remarks
    - rd only */
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 static DEVICE_ATTR(dev_op_atm_pvc_info,  S_IRUGO, dev_op_atm_pvc_info_show, NULL);
+#endif
 
 /** sysfs:dev_op_act_cnt - Shows the Activation counter from the ACA FW.
 \remarks
    - rd only */
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 static DEVICE_ATTR(dev_op_atm_port_info,  S_IRUGO, dev_op_atm_port_info_show, NULL);
+#endif
 
 /** sysfs:dev_op_atm_prio_table - Shows ATM priority table.
 \remarks
    - rd only */
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 static DEVICE_ATTR(dev_op_atm_prio_table,  S_IRUGO, dev_op_atm_prio_table_show, NULL);
+#endif
 
 /**@}*/
 /** @cond */
@@ -3608,9 +2207,11 @@ static struct device_attribute *device_attrs_dev_op[] = {
 	&dev_attr_dev_op_act_cnt,
 	&dev_attr_dev_op_pmi_open_close,
 	&dev_attr_dev_op_pmi_msg_send,
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 	&dev_attr_dev_op_atm_pvc_info,
 	&dev_attr_dev_op_atm_port_info,
 	&dev_attr_dev_op_atm_prio_table,
+#endif
 	NULL
 };
 
@@ -3675,26 +2276,6 @@ static int sysfs_dev_stat_unreg(struct device *dev)
 	return 0;
 }
 
-static int sysfs_dev_pmac_cfg_reg(struct device *dev)
-{
-	int i;
-
-	for (i = 0; device_attrs_pmac_cfg[i]; i++)
-		{device_create_file(dev, device_attrs_pmac_cfg[i]);}
-
-	return 0;
-}
-
-static int sysfs_dev_pmac_cfg_unreg(struct device *dev)
-{
-	int i;
-
-	for (i = 0; device_attrs_pmac_cfg[i]; i++)
-		{device_remove_file(dev, device_attrs_pmac_cfg[i]);}
-
-	return 0;
-}
-
 static int sysfs_dev_op_reg(struct device *dev)
 {
 	int i;
@@ -3740,8 +2321,6 @@ int drv_dsl_dp_sysfs_register(struct device *dev)
 	if ((retval = sysfs_dev_stat_reg(dev)) != 0)
 		{return retval;}
 
-	if ((retval = sysfs_dev_pmac_cfg_reg(dev)) != 0)
-		{return retval;}
 
 	if ((retval = sysfs_dev_op_reg(dev)) != 0)
 		{return retval;}
@@ -3766,8 +2345,6 @@ int drv_dsl_dp_sysfs_unregister(struct device *dev)
 	if ((retval = sysfs_dev_stat_unreg(dev)) != 0)
 		{return retval;}
 
-	if ((retval = sysfs_dev_pmac_cfg_unreg(dev)) != 0)
-		{return retval;}
 
 	if ((retval = sysfs_dev_op_unreg(dev)) != 0)
 		{return retval;}

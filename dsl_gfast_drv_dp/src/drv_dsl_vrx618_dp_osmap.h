@@ -66,27 +66,13 @@ extern "C"
 #	define DPOS_BIG_ENDIAN		4321
 #endif
 
-#if !defined(VENDOR_ORIGINAL_CODE) && defined(__BYTE_ORDER__)
-#if (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-#	undef __BYTE_ORDER
-#	define __BYTE_ORDER		__LITTLE_ENDIAN
+#if defined(__BIG_ENDIAN)
+#	define DPOS_BYTE_ORDER		DPOS_BIG_ENDIAN
+#elif defined(__LITTLE_ENDIAN)
 #	define DPOS_BYTE_ORDER		DPOS_LITTLE_ENDIAN
-#elif (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
-#	undef __BYTE_ORDER
-#	define __BYTE_ORDER		__BIG_ENDIAN
-#	define DPOS_BYTE_ORDER		IFXOS_BIG_ENDIAN
-#endif
-#else // !defined(VENDOR_ORIGINAL_CODE) && defined(__BYTE_ORDER__)
-#if defined ( __LITTLE_ENDIAN )
-#	define __BYTE_ORDER		__LITTLE_ENDIAN
-#	define DPOS_BYTE_ORDER		DPOS_LITTLE_ENDIAN
-#elif defined ( __BIG_ENDIAN )
-#	define __BYTE_ORDER		__BIG_ENDIAN
-#	define DPOS_BYTE_ORDER		IFXOS_BIG_ENDIAN
 #else
 #	error "DP - missing endian definiton"
 #endif
-#endif //!defined(VENDOR_ORIGINAL_CODE) && defined(__BYTE_ORDER__)
 
 /* ==========================================================================
    Function map - Standard Functions.

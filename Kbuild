@@ -7,9 +7,11 @@
 
 obj-m += dsl_gfast_drv_vrx618_ep.o
 obj-m += dsl_gfast_drv_pmi.o
+obj-m += dsl_gfast_drv_dp.o
 
 ep := dsl_gfast_drv_vrx618_ep/src
 pmi := dsl_gfast_drv_pmi/src
+dp := dsl_gfast_drv_dp/src
 
 dsl_gfast_drv_vrx618_ep-y := \
 	$(ep)/drv_vrx618_ep_linux.o \
@@ -29,6 +31,16 @@ dsl_gfast_drv_pmi-y := \
 	$(pmi)/drv_dsl_pmi_linux.o \
 	$(pmi)/drv_dsl_pmi_linux_sysfs.o
 
+dsl_gfast_drv_dp-y := \
+	$(dp)/drv_dsl_vrx618_dp.o \
+	$(dp)/drv_dsl_vrx618_dp_swp.o \
+	$(dp)/drv_dsl_vrx618_dp_aca.o \
+	$(dp)/drv_dsl_vrx618_dp_aca_fw.o \
+	$(dp)/drv_dsl_vrx618_dp_fw_cfg.o \
+	$(dp)/drv_dsl_vrx618_dp_atm.o \
+	$(dp)/drv_dsl_vrx618_dp_linux.o \
+	$(dp)/drv_dsl_vrx618_dp_linux_sysfs.o
+
 ccflags-y := \
 	-DLINUX \
 	-fno-strict-overflow -fno-delete-null-pointer-checks -fwrapv \
@@ -37,6 +49,9 @@ ccflags-y := \
 	-I$(src)/$(pmi) \
 	-I$(src)/$(pmi)/include \
 	-I$(src)/$(pmi)/fw_include \
+	-I$(src)/$(dp) \
+	-I$(src)/$(dp)/include \
+	-I$(src)/$(dp)/fw_include \
 	-I$(IFXOS_INCLUDE) \
 	-DDSL_PMI_HAVE_PCIE_MODE=1 \
 	-DDSL_PMI_SUPPORT_LINUX_PLATFORM_DRV=1 \

@@ -26,9 +26,6 @@ extern "C"
 
 #include "drv_dsl_vrx618_dp_sys_info.h"
 
-/* Datapath callback functions */
-#include <net/datapath_api.h>
-
 #include "drv_dsl_vrx618_dp_config.h"
 #include "drv_dsl_vrx618_dp_osmap.h"
 #include "drv_dsl_vrx618_dp_aca_fw_if.h"
@@ -194,20 +191,6 @@ extern "C"
 /* DMA packet size */
 #define DSL_DP_DMA_PACKET_SZ 2048
 
-/*
-   PMAC configuration
-*/
-#define DSL_DP_PMAC_SIZE		8
-/* DSL_DP_PMAC_SPPID */
-#define DSL_DP_PMAC_SPPID_MASK		0xF
-#define DSL_DP_PMAC_SPPID_POS		4
-/* DSL_DP_PMAC_PMAP_EN */
-#define DSL_DP_PMAC_PMAP_EN_MASK	0x1
-#define DSL_DP_PMAC_PMAP_EN_POS		0x7
-/* DSL_DP_PMAC_FCS_INS */
-#define DSL_DP_PMAC_FCS_INS_MASK	0x1
-#define DSL_DP_PMAC_FCS_INS_POS		0x7
-
 /* Global Setup control
    0x00000001: skip HW write, for testing
    0x00000002: print HW write, log all register write operation
@@ -285,8 +268,6 @@ struct dsl_dp_global_cfg_s
 {
 	/* controls the setup */
 	unsigned long setup_cntrl;
-	/* used UMT period */
-	unsigned long umt_period;
 	/* selects the TX/RX IN/OUT processing */
 	unsigned long aca_start_sel;
 	/* location of the ACA FW interface structure */
@@ -313,7 +294,6 @@ struct dsl_dp_global_cfg_s
 
 
 #define DSL_DP_GLOBAL_CFG_SETUP_CNTRL		g_drv_dsl_dp_global_cfg.setup_cntrl
-#define DSL_DP_GLOBAL_CFG_UMT_PERIOD 		g_drv_dsl_dp_global_cfg.umt_period
 #define DSL_DP_GLOBAL_CFG_ACA_START_SEL		g_drv_dsl_dp_global_cfg.aca_start_sel
 #define DSL_DP_GLOBAL_CFG_ACA_FW_IF_LOC		g_drv_dsl_dp_global_cfg.aca_fw_if_loc
 #define DSL_DP_GLOBAL_CFG_OSCCFG_OP		g_drv_dsl_dp_global_cfg.osccfg_op
@@ -462,6 +442,8 @@ struct dsl_dp_pcie_ep_if_data_s
 	union dp_addr_u u_phy_addr;
 	/** Size of the physical memory range */
 	unsigned int phy_mem_size__byte;
+	/** PCI device, for DMA mappings */
+	struct device *p_dma_dev;
 	/** Virtual base address of the device */
 	union dp_addr_u u_virt_addr;
 
@@ -572,22 +554,6 @@ struct dsl_dp_line_info_s
 	struct dp_drv_fw_msg_ctrl_s *p_fw_msg_ctrl;
 };
 
-struct dsl_dp_plat_dma_s
-{
-	u32 chan; /* CHAN IID */
-	u32 dma_chan; /* CONTROLLER/PORT/CHAN ID */
-	u32 ds_dnum; /* DS descriptor number */
-};
-
-struct dsl_dp_plat_umt_s
-{
-	u32 id;
-	u32 cbm_id;
-	u32 period;
-	union dp_addr_u u_dst_phy;
-	union dp_addr_u u_dst_virt;
-};
-
 #define DSL_DP_OUTQ_PNUM		2
 
 #define DSL_DP_PTM_PRIO_Q_NUM		8
@@ -597,7 +563,6 @@ struct dsl_dp_plat_umt_s
 struct dsl_dp_net_dev_s
 {
 	struct net_device *p_net_dev;
-	struct rtnl_link_stats64 stats64;
 	u32 prio_q_map[DSL_DP_PTM_PRIO_Q_NUM];
 	u32 outq_map[DSL_DP_OUTQ_PNUM];
 
@@ -630,8 +595,6 @@ struct dsl_dp_rx_buf_list_s
 	unsigned int buf_num;
 	/* list of pointers to buf_num buffer-blocks in p_rx_buffer */
 	unsigned int *p_buffer_list;
-	/* MemBlock of buf_num Rx Buffers */
-	void *p_rx_buffer;
 };
 
 struct dsl_dp_aca_dma_s
@@ -695,9 +658,6 @@ struct dsl_dp_hif_soc_setup_s
 */
 struct dsl_dp_hif_soc_cfg_s
 {
-	/** number of DS descriptors (DMA setup, fix) */
-	u32 num_ds_desc;
-
 	/** Host Interface - TX_IN SOC setup */
 	struct dsl_dp_hif_soc_setup_s txin;
 	/** Host Interface - TX_OUT SOC setup */
@@ -714,29 +674,11 @@ struct dsl_dp_global_plat_cfg_s
 {
 	/** controls the startup (from global config) */
 	unsigned long setup_cntrl;
-	/** used UMT period (from global config) */
-	unsigned long umt_period;
 	/** selects the TX/RX IN/OUT processing (from global config) */
 	unsigned long aca_start_sel;
 };
 
-/** keep dynamic data from the DP library */
-struct dsl_dp_dyn_data_s
-{
-#	if (DSL_DP_IFACE_UGW_VERS == 8)
-	/* instance number - 0 on our system */
-	int dp_inst;
-#if 0
-	/* currently not used - the DP library interface accepts a NULL ptr for a default setup */
-	/* dynamic data - dp_port_alloc_ext (new API function, UGW 8.x) */
-	struct dp_port_data dyn__dp_port_data;
-	/* dynamic data - dp_register_dev_ext (new API function, UGW 8.x) */
-	struct dp_dev_data dyn__dp_dev_data;
-	/* dynamic data - dp_register_subif_ext (new API function, UGW 8.x) */
-	struct dp_subif_data dyn__dp_subif_data;
-#endif
-#	endif
-};
+struct dsl_dp_swp;
 
 struct dsl_dp_plat_ctx_s
 {
@@ -787,36 +729,13 @@ struct dsl_dp_plat_ctx_s
 	struct dsl_dp_atm_ctx_s atm_ctx;
 #endif
 
-	struct module *owner;
-	struct module dsl_dp_mod;
-
-	/* dynamic data from the DP library */
-	struct dsl_dp_dyn_data_s dp_dyn_data;
-
-	/* --------------------------------------
-	   Setup of the platform configuration */
-
-	/* setup PMAC */
-	struct dp_pmac_cfg pmac_cfg;
+	/* rings and buffers in host memory */
+	struct dsl_dp_swp *p_swp;
 
 	/* used sub-interface */
 	struct dsl_dp_subif_s sub_if;
-	/* used port ID */
-	unsigned int port_id;
-	/* cbm ID */
-	unsigned int cbm_pid;
-
-	/* UMT message address offset */
-	unsigned int umt_msg_addr_off;
-	/* UMT context */
-	struct dsl_dp_plat_umt_s umt_ctx[DSL_DP_MAX_EP];
-	/* DMA context */
-	struct dsl_dp_plat_dma_s dma_ctx[DSL_DP_MAX_EP];
 	/* ACA DMA config */
 	struct dsl_dp_aca_dma_s aca_dma;
-
-	/* Datapath Library - callbacks */
-	dp_cb_t	f_dp_cb;
 
 	/* -------------------------------------
 	   ACA Host Interface Parameter (HIF) */
@@ -829,11 +748,6 @@ extern struct dsl_dp_pcie_ep_if_data_s g_drv_dsl_dp_pcie_ep_if_data[DRV_DSL_DP_M
 extern struct dsl_dp_plat_ctx_s g_dsl_dp_plat_ctx[DRV_DSL_DP_MAX_DEVS];
 extern struct dsl_dp_global_cfg_s g_drv_dsl_dp_global_cfg;
 
-
-/* global PMAC config (can be used for startup) */
-extern int g_dp_pmac_cfg_eg;
-extern int g_dp_pmac_cfg_ig;
-extern struct dp_pmac_cfg g_dp_glb_pmac_cfg;
 
 static inline u32 dsl_dp_rd32_dbg(
 	unsigned int reg_off, void *p_virt_addr)
@@ -1069,12 +983,6 @@ extern int drv_dsl_dp_net_dev_prio_stat_get(
 	const unsigned int n_queues,
 	unsigned int *p_prio_q_map_stat);
 
-extern int drv_dsl_dp_pmac_cfg_set(
-	unsigned int dev_num,
-	const int b_egress,
-	const int flag,
-	const unsigned int crtl,
-	const unsigned int *p_val);
 
 extern int drv_dsl_dp_dplib_send(
 	struct dsl_dp_plat_ctx_s *p_plat_ctx,

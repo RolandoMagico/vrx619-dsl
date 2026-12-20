@@ -40,11 +40,7 @@
 #endif
 
 
-#if (DSL_DP_IFACE_UGW_VERS == 8)
-#	define DSL_DP_MAX_ETH_ALEN	DP_MAX_ETH_ALEN
-#else
-#	define DSL_DP_MAX_ETH_ALEN	MAX_ETH_ALEN
-#endif
+#define DSL_DP_MAX_ETH_ALEN	ETH_ALEN
 
 #ifdef __cplusplus
 }

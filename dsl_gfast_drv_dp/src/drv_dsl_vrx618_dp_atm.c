@@ -22,6 +22,10 @@
 
 #include "drv_dsl_vrx618_dp_sys_info.h"
 
+#include "drv_dsl_vrx618_dp_config.h"
+
+/* Still uses the datapath library of the vendor kernel */
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 #if (DSL_DP_IFACE_UGW_VERS == 8)
 #	include <linux/dma/lantiq_dmax.h>
 #else
@@ -36,8 +40,8 @@
 #if (DSL_DP_IFACE_UGW_VERS < 8)
 #	include <net/dsl_tc.h>
 #endif
+#endif
 
-#include "drv_dsl_vrx618_dp_config.h"
 #include "drv_dsl_vrx618_dp_osmap.h"
 
 #include "drv_dsl_vrx618_dp_reg_defines.h"
@@ -57,7 +61,7 @@
 #if defined(DSL_DP_DEBUG) && (DSL_DP_DEBUG == 1)
 #	define DSL_DP_STATIC
 #else
-#	define DSL_DP_STATIC	DSL_DP_STATIC
+#	define DSL_DP_STATIC	static
 #endif
 
 #define DSL_DP_ATM_MAX_DATA_LEN	(DSL_DP_DMA_PACKET_SZ - 32)
@@ -1744,6 +1748,8 @@ int dsl_dp_cfg_shutdown__atm_write(
 	return -1;
 #endif	/* #if (DRV_DSL_DP_SUPPORT_ATM == 1) */
 }
+
+#if (DRV_DSL_DP_SUPPORT_ATM == 1)
 /*
   TC Mode ATM: the corresponding net device is search from the open ATM connections
   --> no ned_dev check necessary
@@ -1809,6 +1815,7 @@ int dsl_dp_dplib_callback__atm_netif_subifid_fn(
 	return -1;
 #endif	/* #if (DRV_DSL_DP_SUPPORT_ATM == 1) */
 }
+#endif	/* #if (DRV_DSL_DP_SUPPORT_ATM == 1) */
 
 
 /* DP Cfg Line state - showtime enter (ATM)
