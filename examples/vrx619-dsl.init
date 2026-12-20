@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+#
+# DSL line of the FRITZ!Box 7590 AX (VRX619)
+START=22
+STOP=85
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/lib/vrx619-dsl/vrx619-dsl.sh
+	procd_set_param respawn 60 10 5
+	procd_set_param term_timeout 25
+	procd_close_instance
+}
