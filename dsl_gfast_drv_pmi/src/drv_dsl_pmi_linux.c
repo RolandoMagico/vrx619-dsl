@@ -1434,6 +1434,7 @@ static int fw_file_check(
 )
 {
 	unsigned int kern_path_flags = 0;
+	int retval = 0;
 	struct path path;
 	/* fw_full_path will collect standard fw path,
 	   fw dir name and fw file name */
@@ -1445,25 +1446,27 @@ static int fw_file_check(
 		"%s/%s", "/lib/firmware", p_fw_file_path);
 
 	if (kern_path(fw_full_path, kern_path_flags, &path))
-    {
-        pr_err("%s - kern_path (%s) failed!\n",
-            __func__, fw_full_path);
-        return -1;
-    }
-    else if (S_ISLNK(path.dentry->d_inode->i_mode))
-    {
-        pr_err("%s - symlink detected (%s)!\n",
-            __func__, fw_full_path);
-        return -1;
-    }
-    else if (path.dentry->d_inode->i_nlink > 1)
-    {
-        pr_err("%s - hardlink detected (%s) %d > 1!\n",
-            __func__, fw_full_path, path.dentry->d_inode->i_nlink);
-        return -1;
-    }
+	{
+		pr_err("%s - kern_path (%s) failed!\n",
+			__func__, fw_full_path);
+		return -1;
+	}
 
-	return 0;
+	if (S_ISLNK(path.dentry->d_inode->i_mode))
+	{
+		pr_err("%s - symlink detected (%s)!\n",
+			__func__, fw_full_path);
+		retval = -1;
+	}
+	else if (path.dentry->d_inode->i_nlink > 1)
+	{
+		pr_err("%s - hardlink detected (%s) %d > 1!\n",
+			__func__, fw_full_path, path.dentry->d_inode->i_nlink);
+		retval = -1;
+	}
+	path_put(&path);
+
+	return retval;
 }
 
 static struct platform_driver platform_driver_pmi = {
