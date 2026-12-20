@@ -233,7 +233,7 @@ extern IFX_uint32_t IFX_Var_Fifo_getRoom (IFX_VFIFO *pFifo);
 
 #if ( defined(LINUX) && defined(__KERNEL__) )
 #	include <linux/crc32.h>
-#	define pmios_crc32_calc	crc32
+#	define pmios_crc32_calc	crc32_le
 #else
 #	include "ifx_crc.h"
 #	define pmios_crc32_calc	IFX_CalcChecksumCRC32

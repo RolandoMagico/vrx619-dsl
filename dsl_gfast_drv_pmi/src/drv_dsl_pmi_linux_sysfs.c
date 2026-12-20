@@ -40,6 +40,7 @@
 #include "drv_dsl_pmi_api.h"
 #include "drv_dsl_pmi_builtin_test.h"
 #include "drv_dsl_pmi_tfw.h"
+#include "drv_dsl_pmi_linux_sysfs.h"
 #if (DSL_PMI_HAVE_SPI_MODE == 1)
 #	include "drv_dsl_pmi_linux_spi.h"
 #endif

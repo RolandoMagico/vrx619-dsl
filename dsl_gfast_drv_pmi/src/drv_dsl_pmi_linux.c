@@ -39,6 +39,8 @@
 
 #include <linux/namei.h> /* kern_path */
 
+#include "drv_dsl_pmi_config.h"
+
 #if (DSL_PMI_SUPPORT_THERMAL == 1)
 #include <linux/thermal.h>
 #endif
@@ -64,7 +66,6 @@
 
 
 #include "ifx_types.h"
-#include "drv_dsl_pmi_config.h"
 #include "drv_dsl_pmi_osmap.h"
 #include "drv_dsl_pmi_debug.h"
 
@@ -97,7 +98,9 @@
 #include "drv_dsl_pmi_ioctl_fct.h"
 #include "drv_dsl_pmi_api.h"
 
+#if (DSL_PMI_SUPPORT_MEMORY_PROTECTION == 1)
 extern const struct dma_map_ops mixcoherent_dma_ops;
+#endif
 
 #if defined(DSL_GFAST_PMI_PLATFORM_SIMULATION) && (DSL_GFAST_PMI_PLATFORM_SIMULATION ==1)
 #	if !(DSL_PMI_SIMULATION == 1)
@@ -218,6 +221,7 @@ static struct device *p_pmi_devices[DSL_PMI_MAX_SUPPORTED_DEVICES];
 static dev_t pmi_first_dev;
 static struct cdev *p_pmi_cdevs[DSL_PMI_MAX_SUPPORTED_DEVICES];
 
+#if (DSL_PMI_SUPPORT_THERMAL == 1)
 struct pmi_thermal {
 	struct device *p_pmi_dev;
 	struct thermal_zone_device *tzd;
@@ -225,6 +229,7 @@ struct pmi_thermal {
 };
 static struct pmi_thermal thermal[DSL_PMI_MAX_SUPPORTED_DEVICES]
 	= { {IFX_NULL, IFX_NULL, -1} };
+#endif
 
 /* ==================================================================
    Local Functions
@@ -647,7 +652,7 @@ static int pmi_init__basic(void)
 		return result;
 	}
 
-	p_pmi_class = class_create(THIS_MODULE, "pmidev");
+	p_pmi_class = class_create("pmidev");
 	if (IS_ERR(p_pmi_class))
 	{
 		PMI_USR_ERR(PMI, ("init - can't create class" PMI_CRLF));
@@ -1395,7 +1400,7 @@ static int pmi_platform_probe(
 	return 0;
 }
 
-static int pmi_platform_remove(
+static void pmi_platform_remove(
 	struct platform_device *pdev)
 {
 	DSL_PMI_FCT_TRACE;
@@ -1403,10 +1408,10 @@ static int pmi_platform_remove(
 	if (g_dsl_pmi_exit_activ)
 	{
 		pr_info("%s - exit already pending, skip\n", __func__);
-		return 0;
+		return;
 	}
 
-	return pmi_exit__release();
+	(void)pmi_exit__release();
 }
 
 static void pmi_platform_shutdown(

@@ -461,7 +461,7 @@ static IFX_uint32_t dsl_pmi_glb_dev_mask = 0;
    ========================================================================= */
 
 /*lint -e{715, 550}*/
-IFX_void_t pmi_msg_show(
+PMI_STATIC IFX_void_t pmi_msg_show(
 	struct dsl_pmi_dev_context_s *p_device,
 	struct pmi_dev_msg_s *p_msg,
 	IFX_boolean_t b_cmd,
@@ -3451,7 +3451,7 @@ Note:
       b_startup == 0: Skip reset if the ICB link is already established
    Non-Bonded, Slave: reset with each soft reset and start-up
 */
-IFX_int_t pmi_fcsi_lc_pll_reset(
+PMI_STATIC IFX_int_t pmi_fcsi_lc_pll_reset(
 	struct dsl_pmi_dev_context_s *p_device,
 	const int b_startup)
 {
@@ -3507,7 +3507,7 @@ IFX_int_t pmi_fcsi_lc_pll_reset(
      - Bonding master: reset only if the ICB link is not up.
    - CURTSYS-1250: keep the Slave in reset before we activate the clock
 */
-IFX_int_t pmi_device_startup_cfg_set(
+PMI_STATIC IFX_int_t pmi_device_startup_cfg_set(
 	struct dsl_pmi_dev_context_s *p_device,
 	struct dsl_pmi_dev_interface_s *p_dev_if,
 	const int b_startup)
@@ -3557,7 +3557,7 @@ IFX_int_t pmi_device_startup_cfg_set(
    - check device state, interface state
    - get bootmode, chipid, ... ?
 */
-IFX_int_t pmi_device_startup_cfg_get(
+PMI_STATIC IFX_int_t pmi_device_startup_cfg_get(
 	struct dsl_pmi_dev_context_s *p_device,
 	struct dsl_pmi_dev_interface_s *p_dev_if)
 {
@@ -6430,7 +6430,7 @@ IFX_int_t drv_pmi_dev_mem_read(
 	return (retval >= 0) ? cnt_32 : retval;
 }
 
-IFX_int_t drv_pmi_pcie_if_usr_cntrl(
+PMI_STATIC __maybe_unused IFX_int_t drv_pmi_pcie_if_usr_cntrl(
 	IFX_uint32_t dev_mask,
 	enum dsl_pmi_ioctl_pcie_if_cntrl_e e_pcie_if_cntrl)
 {

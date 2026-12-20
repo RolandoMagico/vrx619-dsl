@@ -193,11 +193,9 @@ extern IFX_int_t dsl_pmi_device_mbox_addr_set(
 extern IFX_int_t dsl_pmi_device_mbox_addr_release(
 	struct dsl_pmi_dev_context_s *p_device);
 
-#if (DSL_PMI_SUPPORT_DRR_ACCESS == 1)
 extern IFX_int_t dsl_pmi_device_drr_addr_get(
 	struct dsl_pmi_dev_context_s *p_device,
 	IFX_uint32_t *fw_drr_dev_apr_addr24);
-#endif
 
 extern IFX_int_t dsl_pmi_device_reset(
 	struct dsl_pmi_dev_context_s *p_device,

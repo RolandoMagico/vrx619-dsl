@@ -727,7 +727,7 @@ IFX_int_t pmi_dwld_image_release(
 /*
    Check and set the given image.
 */
-IFX_int_t pmi_dwld_image_show(
+PMI_STATIC __maybe_unused IFX_int_t pmi_dwld_image_show(
 	IFX_uint8_t img_num)
 {
 	struct pmi_file_s *p_file;

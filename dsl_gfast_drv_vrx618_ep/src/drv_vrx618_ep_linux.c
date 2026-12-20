@@ -27,6 +27,7 @@
 #include <linux/init.h>
 #include <linux/device.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/platform_device.h>
 
 #include <linux/ioport.h>
@@ -630,16 +631,10 @@ static int drv_vrx618_ep_probe(
 
 	/* Target structures have a limit of 32 bit DMA pointers.
 	   DMA pointers can be wider than 32 bits by default on some systems. */
-	if ((retval = pci_set_dma_mask(p_pci_dev, DMA_BIT_MASK(32))) != 0)
+	if ((retval = dma_set_mask_and_coherent(&p_pci_dev->dev, DMA_BIT_MASK(32))) != 0)
 	{
 		dev_err(&p_pci_dev->dev,
 			"32-bit DMA not available: %d\n", retval);
-		goto DRV_VRX618_EP_PROBE_ERR_DMA_MASK;
-	}
-	if ((retval = pci_set_consistent_dma_mask(p_pci_dev, DMA_BIT_MASK(32))) != 0)
-	{
-		dev_err(&p_pci_dev->dev,
-			"cannot enable 32-bit consistent DMA, retval=%d\n", retval);
 		goto DRV_VRX618_EP_PROBE_ERR_DMA_MASK;
 	}
 
