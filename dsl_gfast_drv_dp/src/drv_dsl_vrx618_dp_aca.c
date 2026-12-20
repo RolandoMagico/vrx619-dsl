@@ -418,11 +418,11 @@ static int aca_hw_write_xbar_ia__reset(
 
 	DSL_DP_FCT_TRACE;
 
-	/* request core reset --> check the status - must be 0 after dedicated time */
+	/* request core reset --> the status bit is set while the reset is active */
 	DSL_DP_WR32(ACA_SSX0_AGENT_CTRL(e_ia_id), ACA_SSX0_AGENT_CTRL_CORE_RST,
 		DSL_DP_PCIE_VIRT_ADDR_P_GET(p_if_data));
 	while (--timeout_us &&
-		(DSL_DP_RD32_NLOG(ACA_SSX0_AGENT_STATUS(e_ia_id),
+		!(DSL_DP_RD32_NLOG(ACA_SSX0_AGENT_STATUS(e_ia_id),
 			DSL_DP_PCIE_VIRT_ADDR_P_GET(p_if_data)) & ACA_SSX0_AGENT_STATUS_CORE_RST))
 		{udelay(1);}
 	if (timeout_us <= 0)
@@ -434,10 +434,10 @@ static int aca_hw_write_xbar_ia__reset(
 		return -1;
 	}
 
-	/* release core reset --> check the status - must be 1 after dedicated time */
+	/* release core reset --> the status bit is cleared */
 	DSL_DP_WR32(ACA_SSX0_AGENT_CTRL(e_ia_id), 0, DSL_DP_PCIE_VIRT_ADDR_P_GET(p_if_data));
 	while (--timeout_us &&
-		!(DSL_DP_RD32_NLOG(ACA_SSX0_AGENT_STATUS(e_ia_id),
+		(DSL_DP_RD32_NLOG(ACA_SSX0_AGENT_STATUS(e_ia_id),
 			DSL_DP_PCIE_VIRT_ADDR_P_GET(p_if_data)) & ACA_SSX0_AGENT_STATUS_CORE_RST))
 		{udelay(1);}
 	if (timeout_us <= 0)
