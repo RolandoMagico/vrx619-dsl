@@ -94,7 +94,7 @@ struct pmi_fifo_msg_hdr_s
 struct pmi_fifo_msg_s
 {
 	struct pmi_fifo_msg_hdr_s hdr;
-	IFX_ulong_t data[1];
+	IFX_ulong_t data[];
 };
 
 /* defines the boot command FW start message */
