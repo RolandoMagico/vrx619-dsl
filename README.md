@@ -5,8 +5,8 @@ chips, ported from AVM's GPL release for the FRITZ!Box 7590 AX to current
 Linux kernels for OpenWrt.
 
 **Work in progress.** On a FRITZ!Box 7590 AX v2 the endpoint and PMI drivers
-bring the line up (VDSL2 profile 35b). The datapath driver builds, but has not
-carried traffic yet.
+bring the line up (VDSL2 profile 35b) and the datapath driver passes traffic:
+a PPPoE server on the line answers. Throughput has not been measured yet.
 
 ## Origin
 
@@ -17,7 +17,7 @@ FRITZ!Box 7590 AX. Everything after it is a change to AVM's code.
 |---|---|---|---|
 | `dsl_gfast_drv_vrx618_ep` | `dsl_gfast_drv_vrx618_ep.ko` | PCIe endpoint (8086:09aa) | works |
 | `dsl_gfast_drv_pmi` | `dsl_gfast_drv_pmi.ko` | PHY management interface: firmware download, messages, `/dev/dsl_pmi_dev0` | works |
-| `dsl_gfast_drv_dp` | `dsl_gfast_drv_dp.ko` | datapath, network device `ptm0` | PTM builds, ATM no |
+| `dsl_gfast_drv_dp` | `dsl_gfast_drv_dp.ko` | datapath, network device `ptm0` | PTM works, ATM no |
 
 ## Datapath
 

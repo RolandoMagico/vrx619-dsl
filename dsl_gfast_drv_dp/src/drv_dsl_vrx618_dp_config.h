@@ -224,7 +224,7 @@
 
 /* for testing - support function trace */
 #ifndef DSL_DP_SUPPORT_FCT_TRACE
-#	define DSL_DP_SUPPORT_FCT_TRACE	1
+#	define DSL_DP_SUPPORT_FCT_TRACE	0
 #endif
 
 #ifndef DSL_DP_DEBUG_LOG
