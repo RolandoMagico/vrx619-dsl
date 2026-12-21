@@ -47,6 +47,12 @@ void dsl_dp_swp_stop(struct dsl_dp_swp *swp);
 int dsl_dp_swp_xmit(struct dsl_dp_swp *swp, const struct sk_buff *skb,
 		    u32 qid, bool add_fcs);
 
+/* Called from a work item when sent buffers stop coming back, to restart the
+ * ACA; the handler must not wait for dsl_dp_swp_detach().
+ */
+void dsl_dp_swp_set_stall_handler(struct dsl_dp_swp *swp,
+				  void (*restart)(void *ctx), void *ctx);
+
 ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size);
 
 #endif /* _DRV_DSL_VRX618_DP_SWP_H */

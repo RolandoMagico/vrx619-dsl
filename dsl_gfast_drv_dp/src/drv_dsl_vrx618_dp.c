@@ -457,6 +457,55 @@ DSL_DP_STATIC int dplib_setup__netdev_release(
 }
 
 
+/* The chip stopped taking or returning sent buffers while the line is up:
+   restart the ACA as at the device start and enable the traffic again.
+   Runs in a work item; skipped while the context is being reconfigured.
+*/
+static void dplib_swp_stall_restart(void *ctx)
+{
+	struct dsl_dp_plat_ctx_s *p_plat_ctx = ctx;
+	unsigned int ep_id = DSL_DP_EP_ID_GET(p_plat_ctx);
+	unsigned int pcie_if_num = DSL_DP_PCIE_IF_NUM_GET(p_plat_ctx);
+	unsigned int target_mask = ACA_DIR_MASK_ALL_EN;
+	struct net_device *p_net_dev = NULL;
+	int retval;
+
+	if (down_trylock(&p_plat_ctx->ctx_lock))
+	{
+		pr_warn("DSL_DP(%s) - busy, no restart\n", __func__);
+		return;
+	}
+	if (DSL_DP_CFG_STATE_GET(p_plat_ctx) < e_cfg_state_dev_start)
+	{
+		DSL_DP_CTX_LOCK_RELEASE(p_plat_ctx);
+		return;
+	}
+
+	dsl_dp_swp_stop(p_plat_ctx->p_swp);
+	(void)dsl_dp_aca_device_stop(p_plat_ctx, pcie_if_num, 0, &target_mask);
+	dsl_dp_swp_reset(p_plat_ctx->p_swp);
+	retval = dsl_dp_aca_device_start(p_plat_ctx, ep_id, pcie_if_num, 1,
+		DSL_DP_GLOBAL_CFG_ACA_START_SEL);
+	dsl_dp_swp_start(p_plat_ctx->p_swp);
+	if (retval)
+		{pr_err("DSL_DP(%s) - ACA restart failed (%d)\n", __func__, retval);}
+
+	if (p_plat_ctx->sub_if.net_dev_cfg_state)
+	{
+		if ((retval = dp_drv_fw_msg_send__pmi_cb_traffic_ctrl(
+				p_plat_ctx, 0, 1 /* enable */, 0)) < 0)
+			{pr_err("DSL_DP(%s) - TRAFFIC_CTRL failed (%d)\n", __func__, retval);}
+	}
+	if (p_plat_ctx->sub_if.p_dp_net_dev)
+		{p_net_dev = p_plat_ctx->sub_if.p_dp_net_dev->p_net_dev;}
+	DSL_DP_CTX_LOCK_RELEASE(p_plat_ctx);
+
+	if (p_net_dev && netif_running(p_net_dev))
+		{netif_tx_wake_all_queues(p_net_dev);}
+	pr_warn("DSL_DP(%s) - ACA restarted\n", __func__);
+}
+
+
 DSL_DP_STATIC int dplib_setup__netdev_create(
 	struct dsl_dp_plat_ctx_s *p_plat_ctx)
 {
@@ -505,6 +554,8 @@ DSL_DP_STATIC int dplib_setup__netdev_create(
 	SET_NETDEV_DEV(p_net_dev, dsl_dp_device_get(DSL_DP_DEV_NUM_GET(p_plat_ctx)));
 	netif_carrier_off(p_net_dev);
 	dsl_dp_swp_attach(p_plat_ctx->p_swp, p_net_dev);
+	dsl_dp_swp_set_stall_handler(p_plat_ctx->p_swp,
+		dplib_swp_stall_restart, p_plat_ctx);
 
 	if ((retval = register_netdev(p_net_dev)))
 	{

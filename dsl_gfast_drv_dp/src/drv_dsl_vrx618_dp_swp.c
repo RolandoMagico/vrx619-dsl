@@ -28,6 +28,7 @@
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #include "drv_dsl_vrx618_dp_aca_defines.h"
 #include "drv_dsl_vrx618_dp_swp.h"
@@ -68,6 +69,10 @@ static int rx_fcs = -1;
 module_param(rx_fcs, int, 0644);
 MODULE_PARM_DESC(rx_fcs, "Received frames end with an FCS: 0 no, 1 yes, -1 detect (default)");
 
+static unsigned int tx_stall_s = 30;
+module_param(tx_stall_s, uint, 0644);
+MODULE_PARM_DESC(tx_stall_s, "Restart the ACA when no sent buffer came back for this many seconds, 0 never (default 30)");
+
 static unsigned int trace_pkts;
 module_param(trace_pkts, uint, 0644);
 MODULE_PARM_DESC(trace_pkts, "Log this many descriptors and frame headers, counts down");
@@ -96,10 +101,12 @@ struct swp_stats {
 	u64 rx_down;
 	u64 rx_ctl_dw2;		/* position of the control word in RXOUT */
 	u64 rx_ctl_dw3;
+	u64 tx_stalls;		/* restarts because sent buffers did not come back */
 };
 
 struct dsl_dp_swp {
 	struct device *dev;
+	void __iomem *bar;
 	void __iomem *cnt;
 	struct net_device *ndev;
 	struct napi_struct napi;
@@ -129,6 +136,14 @@ struct dsl_dp_swp {
 	int rx_fcs_run;
 
 	struct swp_stats st;
+
+	/* sent buffers which do not come back */
+	u64 stall_returned;	/* tx_returned when last seen moving */
+	unsigned long stall_since;	/* jiffies */
+	bool stall_pending;
+	struct work_struct stall_work;
+	void (*stall_restart)(void *ctx);
+	void *stall_ctx;
 };
 
 static bool swp_trace(void)
@@ -480,6 +495,102 @@ static int swp_rx(struct dsl_dp_swp *swp, int budget)
 	return cnt;
 }
 
+/* === sent buffers which do not come back === */
+
+#define SWP_ACA_GNRC_ACT_CNT	0x5C0D4	/* 5 activation counters */
+#define SWP_ACA_GNRC_HD_CNT	0x5C0E8	/* 4 host descriptor counters */
+
+static void swp_stall_check(struct dsl_dp_swp *swp)
+{
+	unsigned int s = READ_ONCE(tx_stall_s);
+	u64 returned = READ_ONCE(swp->st.tx_returned);
+
+	if (!s || READ_ONCE(swp->stall_pending))
+		return;
+	if (!READ_ONCE(swp->tx_busy) || returned != swp->stall_returned ||
+	    !netif_carrier_ok(swp->ndev)) {
+		swp->stall_returned = returned;
+		swp->stall_since = jiffies;
+		return;
+	}
+	if (time_before(jiffies, swp->stall_since + s * HZ))
+		return;
+
+	WRITE_ONCE(swp->stall_pending, true);
+	schedule_work(&swp->stall_work);
+}
+
+static void swp_stall_dump(struct dsl_dp_swp *swp)
+{
+	const struct swp_stats *st = &swp->st;
+	unsigned int busy = READ_ONCE(swp->tx_busy);
+	unsigned int first = (swp->txin_idx + SWP_TX_NUM - busy) % SWP_TX_NUM;
+	unsigned int last = (swp->txin_idx + SWP_TX_NUM - 1) % SWP_TX_NUM;
+	unsigned int i, n;
+
+	netdev_warn(swp->ndev,
+		    "tx stall: tx %llu returned %llu busy %u full %llu unknown %llu rx %llu polls %llu, index txin %u txout %u rxout %u\n",
+		    st->tx, st->tx_returned, busy, st->tx_full, st->tx_unknown,
+		    st->rx, st->polls, swp->txin_idx, swp->txout_idx,
+		    swp->rxout_idx);
+	netdev_warn(swp->ndev,
+		    "tx stall: hd txin %u txout %u rxin %u rxout %u; gnrc act %08x %08x %08x %08x %08x hd %08x %08x %08x %08x\n",
+		    readl(swp->cnt + SWP_HD_TXIN_CNT),
+		    readl(swp->cnt + SWP_HD_TXOUT_CNT),
+		    readl(swp->cnt + SWP_HD_RXIN_CNT),
+		    readl(swp->cnt + SWP_HD_RXOUT_CNT),
+		    readl(swp->bar + SWP_ACA_GNRC_ACT_CNT),
+		    readl(swp->bar + SWP_ACA_GNRC_ACT_CNT + 4),
+		    readl(swp->bar + SWP_ACA_GNRC_ACT_CNT + 8),
+		    readl(swp->bar + SWP_ACA_GNRC_ACT_CNT + 12),
+		    readl(swp->bar + SWP_ACA_GNRC_ACT_CNT + 16),
+		    readl(swp->bar + SWP_ACA_GNRC_HD_CNT),
+		    readl(swp->bar + SWP_ACA_GNRC_HD_CNT + 4),
+		    readl(swp->bar + SWP_ACA_GNRC_HD_CNT + 8),
+		    readl(swp->bar + SWP_ACA_GNRC_HD_CNT + 12));
+
+	/* the oldest descriptors the chip did not take, and the newest one */
+	for (n = 0, i = first; n < 3 && n < busy; n++, i = (i + 1) % SWP_TX_NUM)
+		netdev_warn(swp->ndev, "tx stall: TXIN[%u] %08x %08x %08x %08x\n",
+			    i, swp->txin[i].dw[0], swp->txin[i].dw[1],
+			    swp->txin[i].dw[2], swp->txin[i].dw[3]);
+	if (busy > 3)
+		netdev_warn(swp->ndev, "tx stall: TXIN[%u] %08x %08x %08x %08x\n",
+			    last, swp->txin[last].dw[0], swp->txin[last].dw[1],
+			    swp->txin[last].dw[2], swp->txin[last].dw[3]);
+	for (n = 0, i = swp->txout_idx; n < 2; n++, i = (i + 1) % SWP_TX_NUM)
+		netdev_warn(swp->ndev, "tx stall: TXOUT[%u] %08x\n", i,
+			    swp->txout[i]);
+}
+
+static void swp_stall_work(struct work_struct *work)
+{
+	struct dsl_dp_swp *swp = container_of(work, struct dsl_dp_swp,
+					      stall_work);
+
+	if (swp->running && swp->ndev) {
+		swp_stall_dump(swp);
+		swp->st.tx_stalls++;
+		if (swp->stall_restart) {
+			netdev_warn(swp->ndev,
+				    "tx stall: no sent buffer came back for %u s, restarting the ACA (%llu)\n",
+				    tx_stall_s, swp->st.tx_stalls);
+			swp->stall_restart(swp->stall_ctx);
+		}
+	}
+
+	swp->stall_returned = swp->st.tx_returned;
+	swp->stall_since = jiffies;
+	WRITE_ONCE(swp->stall_pending, false);
+}
+
+void dsl_dp_swp_set_stall_handler(struct dsl_dp_swp *swp,
+				  void (*restart)(void *ctx), void *ctx)
+{
+	swp->stall_restart = restart;
+	swp->stall_ctx = ctx;
+}
+
 /* === polling === */
 
 static int swp_poll(struct napi_struct *napi, int budget)
@@ -504,6 +615,8 @@ static enum hrtimer_restart swp_timer(struct hrtimer *timer)
 	if (swp_rx_pending(swp) || READ_ONCE(swp->txout[READ_ONCE(swp->txout_idx)]))
 		napi_schedule(&swp->napi);
 
+	swp_stall_check(swp);
+
 	/* nothing to expect without a line */
 	if (!netif_carrier_ok(swp->ndev))
 		us = 10000;
@@ -517,6 +630,8 @@ void dsl_dp_swp_start(struct dsl_dp_swp *swp)
 	if (swp->running || !swp->ndev)
 		return;
 
+	swp->stall_returned = swp->st.tx_returned;
+	swp->stall_since = jiffies;
 	napi_enable(&swp->napi);
 	spin_lock_bh(&swp->tx_lock);
 	swp->running = true;
@@ -550,6 +665,7 @@ void dsl_dp_swp_detach(struct dsl_dp_swp *swp)
 {
 	if (!swp->ndev)
 		return;
+	cancel_work_sync(&swp->stall_work);
 	dsl_dp_swp_stop(swp);
 	netif_napi_del(&swp->napi);
 	swp->ndev = NULL;
@@ -621,7 +737,9 @@ struct dsl_dp_swp *dsl_dp_swp_alloc(struct device *dev, void __iomem *bar,
 		return NULL;
 
 	swp->dev = dev;
+	swp->bar = bar;
 	swp->cnt = bar + ACA_HIF_RXIN_HD_ACCUM_ADD;
+	INIT_WORK(&swp->stall_work, swp_stall_work);
 	swp->rx_num = rx_buf_num;
 	swp->rx_fcs_state = -1;
 	spin_lock_init(&swp->tx_lock);
@@ -673,7 +791,8 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
 		"rx fcs:      %d\n"
 		"rx ctl word: dw2 %llu, dw3 %llu\n"
 		"ring index:  txin %u, txout %u, rxout %u\n"
-		"hd counters: txin %u, txout %u, rxin %u, rxout %u\n",
+		"hd counters: txin %u, txout %u, rxin %u, rxout %u\n"
+		"tx stalls:   %llu\n",
 		swp->running, st->polls, st->tx, st->tx_returned, swp->tx_busy,
 		st->tx_unknown, st->tx_full, st->rx, st->rx_unknown,
 		st->rx_bad_len, st->rx_bad_desc, st->rx_nomem, st->rx_down,
@@ -682,5 +801,6 @@ ssize_t dsl_dp_swp_show(struct dsl_dp_swp *swp, char *buf, size_t size)
 		readl(swp->cnt + SWP_HD_TXIN_CNT),
 		readl(swp->cnt + SWP_HD_TXOUT_CNT),
 		readl(swp->cnt + SWP_HD_RXIN_CNT),
-		readl(swp->cnt + SWP_HD_RXOUT_CNT));
+		readl(swp->cnt + SWP_HD_RXOUT_CNT),
+		st->tx_stalls);
 }
