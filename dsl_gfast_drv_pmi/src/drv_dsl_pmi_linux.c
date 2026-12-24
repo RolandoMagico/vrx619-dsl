@@ -312,7 +312,7 @@ PMI_STATIC int pmi_open(
 	}
 
 #	if (DSL_PMI_SUPPORT_FCT_TRACE == 1)
-	pr_info("%s - enter (dev_num=%d)\n", __func__, dev_num);
+	pr_debug("%s - enter (dev_num=%d)\n", __func__, dev_num);
 #	endif
 
 	(void)drv_pmi_cfg_lock_get();
