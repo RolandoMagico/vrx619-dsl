@@ -76,7 +76,7 @@ MODULE_PARM_DESC(rx_fcs, "Received frames end with an FCS: 0 no, 1 yes, -1 detec
 
 static unsigned int tx_stall_s = 30;
 module_param(tx_stall_s, uint, 0644);
-MODULE_PARM_DESC(tx_stall_s, "Restart the ACA when no sent buffer came back for this many seconds, 0 never (default 30)");
+MODULE_PARM_DESC(tx_stall_s, "Log the state of the rings when no sent buffer came back for this many seconds, 0 never (default 30)");
 
 /*
  * The chip is told at start that at most 32 TXOUT entries may wait for the
@@ -145,7 +145,7 @@ struct swp_stats {
 	u64 rx_down;
 	u64 rx_ctl_dw2;		/* position of the control word in RXOUT */
 	u64 rx_ctl_dw3;
-	u64 tx_stalls;		/* restarts because sent buffers did not come back */
+	u64 tx_stalls;		/* times sent buffers did not come back */
 	u64 tx_gaps;		/* times an empty TXOUT entry was skipped */
 	u64 tx_gap_slots;
 	u64 rx_gaps;		/* the same for RXOUT */
@@ -199,10 +199,8 @@ struct dsl_dp_swp {
 	/* sent buffers which do not come back */
 	u64 stall_returned;	/* tx_returned when last seen moving */
 	unsigned long stall_since;	/* jiffies */
-	bool stall_pending;
+	bool stall_logged;	/* once per stall */
 	struct work_struct stall_work;
-	void (*stall_restart)(void *ctx);
-	void *stall_ctx;
 };
 
 static bool swp_trace(void)
@@ -763,18 +761,19 @@ static void swp_stall_check(struct dsl_dp_swp *swp)
 	unsigned int s = READ_ONCE(tx_stall_s);
 	u64 returned = READ_ONCE(swp->st.tx_returned);
 
-	if (!s || READ_ONCE(swp->stall_pending))
+	if (!s)
 		return;
 	if (!READ_ONCE(swp->tx_busy) || returned != swp->stall_returned ||
 	    !netif_carrier_ok(swp->ndev)) {
 		swp->stall_returned = returned;
 		swp->stall_since = jiffies;
+		swp->stall_logged = false;
 		return;
 	}
-	if (time_before(jiffies, swp->stall_since + s * HZ))
+	if (swp->stall_logged || time_before(jiffies, swp->stall_since + s * HZ))
 		return;
 
-	WRITE_ONCE(swp->stall_pending, true);
+	swp->stall_logged = true;
 	schedule_work(&swp->stall_work);
 }
 
@@ -844,26 +843,12 @@ static void swp_stall_work(struct work_struct *work)
 					      stall_work);
 
 	if (swp->running && swp->ndev) {
-		swp_stall_dump(swp);
 		swp->st.tx_stalls++;
-		if (swp->stall_restart) {
-			netdev_warn(swp->ndev,
-				    "tx stall: no sent buffer came back for %u s, restarting the ACA (%llu)\n",
-				    tx_stall_s, swp->st.tx_stalls);
-			swp->stall_restart(swp->stall_ctx);
-		}
+		netdev_warn(swp->ndev,
+			    "tx stall %llu: no sent buffer came back for %u s\n",
+			    swp->st.tx_stalls, tx_stall_s);
+		swp_stall_dump(swp);
 	}
-
-	swp->stall_returned = swp->st.tx_returned;
-	swp->stall_since = jiffies;
-	WRITE_ONCE(swp->stall_pending, false);
-}
-
-void dsl_dp_swp_set_stall_handler(struct dsl_dp_swp *swp,
-				  void (*restart)(void *ctx), void *ctx)
-{
-	swp->stall_restart = restart;
-	swp->stall_ctx = ctx;
 }
 
 /* === polling === */
@@ -910,8 +895,9 @@ void dsl_dp_swp_start(struct dsl_dp_swp *swp)
 
 	swp->stall_returned = swp->st.tx_returned;
 	swp->stall_since = jiffies;
+	swp->stall_logged = false;
 	netdev_info(swp->ndev,
-		    "software path started: polling every %u us, at most %u packets with the chip, byte queue limits %s, empty ring entries are skipped after %u ms, ACA restart after %u s without returned buffers\n",
+		    "software path started: polling every %u us, at most %u packets with the chip, byte queue limits %s, empty ring entries are skipped after %u ms, a stall is logged after %u s without returned buffers\n",
 		    poll_us, swp_tx_limit(), swp->bql ? "on" : "off", gap_ms,
 		    tx_stall_s);
 	napi_enable(&swp->napi);
@@ -948,8 +934,8 @@ void dsl_dp_swp_detach(struct dsl_dp_swp *swp)
 {
 	if (!swp->ndev)
 		return;
-	cancel_work_sync(&swp->stall_work);
 	dsl_dp_swp_stop(swp);
+	cancel_work_sync(&swp->stall_work);
 	netif_napi_del(&swp->napi);
 	swp->ndev = NULL;
 }
